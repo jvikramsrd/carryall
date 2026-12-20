@@ -439,6 +439,61 @@ pub fn remove(name: &str, backend: Backend) -> Result<String> {
     }
 }
 
+/// The program a systemd service file starts (the first word of `ExecStart=`).
+pub fn systemd_program(service: &str) -> Option<String> {
+    let rest = service.lines().find_map(|l| l.strip_prefix("ExecStart="))?;
+    let Some(quoted) = rest.strip_prefix('"') else { return rest.split_whitespace().next().map(String::from) };
+    let (mut out, mut chars) = (String::new(), quoted.chars().peekable());
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => return Some(out),
+            '\\' => out.push(chars.next()?),
+            '%' | '$' => {
+                out.push(c);
+                if chars.peek() == Some(&c) {
+                    chars.next(); // %% and $$ stand for one
+                }
+            }
+            _ => out.push(c),
+        }
+    }
+    None
+}
+
+/// The program of a Carryall crontab line: `<5 time fields> 'program' 'argument'… # carryall:name`.
+pub fn cron_program(line: &str) -> Option<String> {
+    let mut rest = line;
+    for _ in 0..5 {
+        rest = rest.trim_start().split_once(char::is_whitespace)?.1;
+    }
+    let rest = rest.trim_start().strip_prefix('\'')?;
+    let end = rest.find('\'')?;
+    if rest[end..].starts_with("'\\''") {
+        return None; // a quote inside the path: not worth parsing
+    }
+    Some(rest[..end].replace("\\%", "%"))
+}
+
+/// The program a Task Scheduler task starts (its XML's `<Command>`), or `None` when it cannot be read with certainty.
+pub fn task_program(xml: &str) -> Option<String> {
+    let c = xml.split("<Command>").nth(1)?.split("</Command>").next()?;
+    let c = c.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&");
+    let c = c.trim().trim_matches('"');
+    (!c.is_empty() && !c.contains('\u{fffd}')).then(|| c.to_string())
+}
+
+/// Starts the warning `list` may add to a schedule's line (the GUI shows what follows it on a line of its own).
+pub const WARNING: &str = "  - WARNING: ";
+
+/// What `list` adds to a schedule's line when the program it would start is gone (moved, uninstalled, a new download
+/// folder): the scheduler would fail every time and nobody would see it.
+fn program_note(program: Option<String>) -> String {
+    match program {
+        Some(p) if !Path::new(&p).exists() => format!("{WARNING}the program {p} is missing, so this will not run. Add the schedule again with the program you use now."),
+        _ => String::new(),
+    }
+}
+
 pub fn list(backend: Backend) -> Result<Vec<String>> {
     let mut v = Vec::new();
     match backend {
@@ -448,7 +503,8 @@ pub fn list(backend: Backend) -> Result<Vec<String>> {
                     let n = e.file_name().to_string_lossy().into_owned();
                     if let Some(name) = n.strip_prefix("carryall-").and_then(|r| r.strip_suffix(".timer")) {
                         let cal = std::fs::read_to_string(e.path()).ok().and_then(|t| t.lines().find_map(|l| l.strip_prefix("OnCalendar=").map(String::from))).unwrap_or_default();
-                        v.push(format!("{name}  ({cal})"));
+                        let program = std::fs::read_to_string(e.path().with_extension("service")).ok().and_then(|t| systemd_program(&t));
+                        v.push(format!("{name}  ({cal}){}", program_note(program)));
                     }
                 }
             }
@@ -456,7 +512,7 @@ pub fn list(backend: Backend) -> Result<Vec<String>> {
         Backend::Cron => {
             for l in read_crontab()?.lines() {
                 if let Some((job, name)) = l.rsplit_once("# carryall:") {
-                    v.push(format!("{}  ({})", name.trim(), job.split_whitespace().take(5).collect::<Vec<_>>().join(" ")));
+                    v.push(format!("{}  ({}){}", name.trim(), job.split_whitespace().take(5).collect::<Vec<_>>().join(" "), program_note(cron_program(l))));
                 }
             }
         }
@@ -466,7 +522,8 @@ pub fn list(backend: Backend) -> Result<Vec<String>> {
                 let mut f = l.trim_start_matches('"').split("\",\"");
                 if let (Some(n), next) = (f.next(), f.next()) {
                     if let Some(name) = n.strip_prefix("\\Carryall\\") {
-                        v.push(format!("{name}  (next run: {})", next.unwrap_or("?")));
+                        let xml = Command::new("schtasks").args(["/Query", "/TN", n, "/XML"]).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+                        v.push(format!("{name}  (next run: {}){}", next.unwrap_or("?"), program_note(xml.and_then(|x| task_program(&x)))));
                     }
                 }
             }
@@ -696,5 +753,32 @@ mod tests {
         let table = "MAILTO=me\n0 1 * * * /bin/true # carryall:a\n30 2 * * * /bin/false # other\n0 3 * * * 'x' # carryall:docs\n";
         assert_eq!(without_job(table, "docs"), "MAILTO=me\n0 1 * * * /bin/true # carryall:a\n30 2 * * * /bin/false # other\n");
         assert_eq!(without_job("0 3 * * * 'x' # carryall:docs\n", "docs"), "");
+    }
+
+    #[test]
+    fn the_program_of_a_schedule_can_be_read_back_from_every_backend() {
+        let mut sp = spec(&["auto-backup"]);
+        for exe in ["/usr/bin/carryall", "/home/me/My Apps/carryall", "/opt/50%/it's here/carryall", "/opt/$HOME/\"q\"/carryall"] {
+            sp.exe = PathBuf::from(exe);
+            let (service, _) = systemd_units(&sp).unwrap();
+            assert_eq!(systemd_program(&service).as_deref(), Some(exe), "systemd {exe}");
+            let line = cron_line(&sp).unwrap();
+            if exe.contains('\'') {
+                assert_eq!(cron_program(&line), None, "a quote in the path is not guessed at");
+            } else {
+                assert_eq!(cron_program(&line).as_deref(), Some(exe), "cron {exe}");
+            }
+        }
+        assert_eq!(systemd_program("[Service]\nExecStart=/bin/true --x\n").as_deref(), Some("/bin/true"));
+        assert_eq!(systemd_program("[Service]\n"), None);
+        assert_eq!(cron_program("# nothing"), None);
+        let x = task_xml(&Spec { exe: PathBuf::from("C:\\Program Files\\Carry & all\\carryall.exe"), ..spec(&["auto-backup"]) }, "2000-01-01").unwrap();
+        assert_eq!(task_program(&x).as_deref(), Some("C:\\Program Files\\Carry & all\\carryall.exe"));
+        assert_eq!(task_program("<Command>C:\\caf\u{fffd}\\x.exe</Command>"), None, "text that was not read correctly is not judged");
+        // the warning appears only for a program that is really gone
+        assert!(program_note(Some("/definitely/not/here/carryall".into())).contains("is missing"));
+        assert_eq!(program_note(None), "");
+        let here = std::env::current_exe().unwrap().to_string_lossy().into_owned();
+        assert_eq!(program_note(Some(here)), "");
     }
 }

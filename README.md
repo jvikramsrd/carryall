@@ -171,7 +171,13 @@ What to know:
   *path* in the schedule, never the password. Anyone who can read that file can open those backups, so keep it in your
   home folder. A schedule is refused when `CARRYALL_PASSWORD` is set but no password file was given, and a schedule
   without a password file says plainly that its backups will **not** be encrypted.
-- **Failures are only written to the log.** There is no email or notification; look at `carryall-auto.log` now and then.
+- **Failures are logged and shown.** Every run, including one that cannot start (a missing source folder or unplugged
+  drive, a missing backup drive, an unreadable password file), leaves a line in `carryall-auto.log`, a failure also
+  shows a desktop notice (Windows toast, or `notify-send` on Linux; at most once per 12 hours for the same backup
+  folder), and **Settings → Automatic backups** shows how the newest run went. A source folder that is missing or empty
+  is a failure, never an "empty" backup, and a backup folder whose parent is missing is not created. `schedule list`
+  warns when the program a schedule starts has been moved or deleted. A run killed by a power cut cannot block the next
+  one (the lock is held by the operating system, not a file with a timeout). Set `CARRYALL_NO_NOTIFY=1` for no notices.
 - The computer has to be on at the scheduled time (except for the systemd catch-up above).
 - **Windows tasks made by v0.1.1 or earlier do not run on battery power and never catch up a missed run.** They were
   registered with Windows' defaults (*don't start on battery*, *stop on battery*, *don't run a missed start*), which on a
@@ -462,10 +468,13 @@ code in this repository (version 0.1.1).
   workflow includes Alpine, but it is allowed to fail.
 - **Real installs through winget and Flatpak.** Dry runs and availability checks were run; installing dozens of large
   apps was not.
-- **A missed run being caught up.** On Windows the catch-up setting is registered and read back, but the PC was not
-  switched off or put to sleep over a scheduled time to see the backup run afterwards. A Linux systemd timer was
-  checked with `systemd-analyze` and by running `auto-backup` by hand, not left running to see it fire on its own, and
-  the schedule switch in the Linux GUI was not tried.
+- **A missed run being caught up on Windows.** The catch-up setting is registered and read back, but the PC was not
+  switched off or put to sleep over a scheduled time to see the backup run afterwards. (On Linux it was tested: a
+  systemd timer fired by itself, and after the distro was stopped with its timer stamp two days old, the missed run
+  happened at start-up. That was a stopped WSL distro, not a power cut.)
+- **Clicking through the schedule form with a mouse** and the native file dialog for the password file. The GUI's
+  add, list and remove path was run by the self-test (`CARRYALL_SELFTEST_SCHEDULE=1`) on Windows and under WSLg on
+  Debian, and the form's validation has unit tests, but nobody clicked the buttons.
 - **Settings folder paths** for the 16 known apps come from each app's documented location. Apart from qBittorrent and
   VLC on the Windows PC used for development they were never checked against a real installation (a folder that does
   not exist is simply not offered).
@@ -519,8 +528,10 @@ Some earlier limitations are gone; the ones below are real and are not something
 - **Backups of the same folder.** Incremental backups tell a file changed by its size and modification time, not by
   reading it, so an edit that keeps both unchanged is missed until the next full backup. A chain has to be kept
   together, and old backups are never deleted for you.
-- **Automatic backups** need the computer to be on (systemd catches up on a missed run, cron and Windows do not), report
-  failures only in a log file, and an encrypted schedule needs a password file that anyone who can read it can use.
+- **Automatic backups** need the computer to be on (systemd and Windows catch up on a missed run, cron does not), run on
+  Windows only while you are signed in, never delete old backups (disk space is yours to watch), and need the program
+  to stay where it was when the schedule was made. An encrypted schedule needs a password file that anyone who can read
+  it can use.
 - **The app catalog covers 93 popular apps** (plus the ones you add yourself). For anything else Carryall can only
   offer a same-name package that may be a different program, or leave it for you under "Not recognised".
 - **Licences and sign-ins cannot be read from an app**, so they cannot be moved. Carryall tells you which apps need
