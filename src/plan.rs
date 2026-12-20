@@ -33,6 +33,7 @@ pub const PRESETS: &[Preset] = &[
     Preset { key: "apt", label: "Debian / Ubuntu / Mint (apt)", managers: &["apt", "flatpak", "snap"] },
     Preset { key: "dnf", label: "Fedora / RHEL / Alma / Rocky (dnf)", managers: &["dnf", "flatpak", "snap"] },
     Preset { key: "pacman", label: "Arch / Manjaro / EndeavourOS (pacman)", managers: &["pacman", "flatpak", "snap"] },
+    Preset { key: "omarchy", label: "Omarchy / Arch with yay (pacman, AUR, Flatpak)", managers: &["pacman", "aur", "flatpak"] },
     Preset { key: "zypper", label: "openSUSE / SLE (zypper)", managers: &["zypper", "flatpak", "snap"] },
     Preset { key: "apk", label: "Alpine / postmarketOS (apk)", managers: &["apk", "flatpak"] },
     Preset { key: "xbps", label: "Void Linux (xbps)", managers: &["xbps", "flatpak"] },
@@ -51,7 +52,11 @@ pub fn preset_target(key: &str) -> Option<Target> {
 
 /// The target that matches the machine we are running on.
 pub fn local_target() -> Target {
-    let managers = apps::detect_managers();
+    let mut managers = apps::detect_managers();
+    // Installing from the AUR needs a helper (yay or paru); without one the AUR is not an option on this machine.
+    if managers.iter().any(|m| m == "aur") && apps::aur_helper().is_none() {
+        managers.retain(|m| m != "aur");
+    }
     let d = apps::distro();
     Target {
         label: format!("This computer ({})", if d.name.is_empty() { "unknown OS" } else { &d.name }),
@@ -92,6 +97,9 @@ pub struct Choice {
     pub is_alt: bool,
     /// `Some(true/false)` once checked against the target's repositories.
     pub available: Option<bool>,
+    /// A package with the same name as the app has here, tried because the catalog does not know the app.
+    /// It may be a different program that happens to share the name.
+    pub guess: bool,
 }
 
 impl Choice {
@@ -126,6 +134,8 @@ pub struct PlanItem {
     pub include: bool,
     pub already_installed: bool,
     pub note: Option<String>,
+    /// A licence or sign-in the app needs again after installing.
+    pub licence: Option<String>,
 }
 
 impl PlanItem {
@@ -147,6 +157,7 @@ fn choices_for(e: &Entry, target: &Target, is_alt: bool) -> Vec<Choice> {
                 entry_name: e.name.clone(),
                 is_alt,
                 available: None,
+                guess: false,
             })
         })
         .collect()
@@ -189,11 +200,12 @@ pub fn build_plan(inv: &Inventory, target: &Target, local: Option<&Inventory>) -
                         include: false,
                         already_installed: have.contains(&e.id),
                         note: e.note.clone(),
+                        licence: e.licence.clone(),
                     });
                 }
             },
             None => {
-                if a.manual && !is_probably_library(a) {
+                if a.manual && !is_probably_library(a) && a.source != "webapp" {
                     unknown.push(a);
                 }
             }
@@ -227,17 +239,20 @@ pub fn build_plan(inv: &Inventory, target: &Target, local: Option<&Inventory>) -
     }
 
     for a in unknown {
+        let choices = guess_choices(a, target);
         items.push(PlanItem {
             installed_as: vec![a.name.clone()],
             entry_id: None,
             name: a.name.clone(),
             category: "Not in catalog".into(),
             kind: Kind::Unknown,
-            choices: Vec::new(),
-            selected: None,
+            selected: if choices.is_empty() { None } else { Some(0) },
+            choices,
+            // a guess is only ever installed when the person ticks it
             include: false,
             already_installed: false,
             note: None,
+            licence: None,
         });
     }
     items.sort_by(|a, b| {
@@ -251,13 +266,58 @@ pub fn build_plan(inv: &Inventory, target: &Target, local: Option<&Inventory>) -
     items
 }
 
+/// Package managers where an app's plain name is usually its package name (Flatpak and winget use ids like
+/// `org.gimp.GIMP` or `Publisher.Name`, which cannot be guessed).
+const GUESS_MANAGERS: &[&str] = &["apt", "dnf", "pacman", "zypper", "apk", "xbps", "snap", "choco", "scoop", "brew"];
+
+/// Package names worth trying for an app the catalog does not know: the name it has on the old system.
+pub fn guess_names(a: &InstalledApp) -> Vec<String> {
+    let mut v: Vec<String> = Vec::new();
+    let mut push = |s: String| {
+        if s.len() >= 3 && s.len() <= 60 && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_' | '.' | '+')) && !s.starts_with(['-', '.']) && is_safe_pkg(&s) && !v.contains(&s) {
+            v.push(s);
+        }
+    };
+    // an id from a Linux package manager is usually the same on another distro
+    if matches!(a.source.as_str(), "apt" | "dnf" | "yum" | "pacman" | "aur" | "zypper" | "apk" | "xbps" | "snap" | "brew") {
+        push(a.id.trim_start_matches("cask:").to_lowercase());
+    }
+    // winget ids look like Publisher.Product
+    if a.source == "winget"
+        && let Some((_, product)) = a.id.rsplit_once('.')
+    {
+        push(product.to_lowercase());
+    }
+    let toks = catalog::exact_tokens(&a.name);
+    if (1..=3).contains(&toks.len()) {
+        push(toks.join("-"));
+        if toks.len() > 1 {
+            push(toks.join(""));
+        }
+    }
+    v
+}
+
+fn guess_choices(a: &InstalledApp, target: &Target) -> Vec<Choice> {
+    let names = guess_names(a);
+    if names.is_empty() {
+        return Vec::new();
+    }
+    target
+        .managers
+        .iter()
+        .filter(|m| GUESS_MANAGERS.contains(&m.as_str()))
+        .map(|m| Choice { manager: m.clone(), candidates: names.clone(), entry_id: String::new(), entry_name: a.name.clone(), is_alt: false, available: None, guess: true })
+        .collect()
+}
+
 fn items_has(by_entry: &HashMap<String, usize>, id: &str) -> bool {
     by_entry.contains_key(id)
 }
 
 fn is_probably_library(a: &InstalledApp) -> bool {
     let n = a.name.to_lowercase();
-    const PREFIX: &[&str] = &["lib", "linux-", "python3-", "fonts-", "gir1.2-", "microsoft visual c++", "microsoft .net", "microsoft windows", "windows ", "vs_", "msvc", "intel(r)", "nvidia ", "realtek", "amd chipset"];
+    const PREFIX: &[&str] = &["lib", "linux-", "python3-", "fonts-", "gir1.2-", "ubuntu-", "pop-", "system76-", "mint-", "task-", "microsoft visual c++", "microsoft .net", "microsoft windows", "windows ", "vs_", "msvc", "intel(r)", "nvidia ", "realtek", "amd chipset"];
     const PART: &[&str] = &["-dev", "redistributable", " runtime", " driver", " hotfix", " update for", " sdk", ".net native", "directx", "webview2"];
     PREFIX.iter().any(|p| n.starts_with(p)) || PART.iter().any(|p| n.contains(p)) || n.ends_with("-common") || n.ends_with("-data")
 }
@@ -340,6 +400,19 @@ pub fn check_manager(manager: &str, pkgs: &[String]) -> HashMap<String, bool> {
                 }
             }
         }
+        "aur" => {
+            // `yay -Si` / `paru -Si` answer for the official repositories and the AUR alike.
+            if let Some(helper) = apps::aur_helper() {
+                let mut args = vec!["-Si"];
+                args.extend(&names);
+                if let Some(text) = any_out(helper, &args, 180) {
+                    let got: HashSet<String> = text.lines().filter_map(|l| l.strip_prefix("Name")).filter_map(|l| l.split_once(':')).map(|(_, v)| v.trim().to_string()).collect();
+                    for n in &names {
+                        res.insert(n.to_string(), got.contains(*n));
+                    }
+                }
+            }
+        }
         "zypper" => {
             let mut args = vec!["--non-interactive", "--quiet", "search", "--match-exact", "--type", "package"];
             args.extend(&names);
@@ -386,9 +459,14 @@ pub fn check_manager(manager: &str, pkgs: &[String]) -> HashMap<String, bool> {
             }
         }
         "nix" => {
-            for n in &names {
-                if let Some(f) = found("nix-env", &["-qaA", &format!("nixpkgs.{n}")], 180) {
-                    res.insert(n.to_string(), f);
+            // `<nixpkgs>` works on NixOS (channel "nixos") and on other systems (channel "nixpkgs") alike, while
+            // "nixpkgs.<name>" only works with a channel of that exact name. If `<nixpkgs>` cannot be found at all
+            // (a flakes-only setup, for instance) that says nothing about the package: report "can't tell".
+            if found("nix-instantiate", &["--find-file", "nixpkgs"], 30) == Some(true) {
+                for n in &names {
+                    if let Some(f) = found("nix-env", &["-f", "<nixpkgs>", "-qaA", n], 180) {
+                        res.insert(n.to_string(), f);
+                    }
                 }
             }
         }
@@ -491,7 +569,8 @@ pub fn apply_availability(items: &mut [PlanItem], results: &HashMap<(String, Str
             (true, false, false) => Kind::Unavailable,
             _ => it.kind,
         };
-        it.include = it.selected.is_some() && !it.already_installed;
+        // A same-name guess is never ticked for the person: it may be a different program.
+        it.include = it.selected.is_some() && !it.already_installed && it.kind != Kind::Unknown;
     }
 }
 
@@ -510,12 +589,82 @@ pub struct ScriptOpts {
     pub dry_run: bool,
     /// Refresh package indexes first (apt-get update, a full pacman -Syu…). Ignored for pacman in a dry run.
     pub refresh: bool,
+    /// When availability was last checked against the target's repositories (Unix time), if it was.
+    pub checked_unix: Option<u64>,
 }
 
 impl Default for ScriptOpts {
     fn default() -> Self {
-        ScriptOpts { dry_run: false, refresh: true }
+        ScriptOpts { dry_run: false, refresh: true, checked_unix: None }
     }
+}
+
+/// What installing the selected packages asks of the person: one line per package manager.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Privilege {
+    pub manager: String,
+    pub count: usize,
+    /// Runs with administrator (root) rights, or asks for them.
+    pub admin: bool,
+    pub how: &'static str,
+}
+
+fn privilege_of(manager: &str) -> (bool, &'static str) {
+    match manager {
+        "apt" | "dnf" | "yum" | "pacman" | "zypper" | "apk" | "xbps" | "portage" | "snap" => (true, "runs with administrator rights, through sudo or doas (or as root)"),
+        "flatpak" => (true, "installs system-wide and asks for your password"),
+        "aur" => (true, "is built as you, then your AUR helper asks for sudo to install it"),
+        "choco" => (true, "needs PowerShell started as administrator"),
+        "winget" => (false, "some installers ask Windows for permission (UAC)"),
+        "nix" | "brew" | "scoop" => (false, "needs no extra rights"),
+        _ => (false, ""),
+    }
+}
+
+/// The package managers a script made from `items` would run, how many packages each installs, and what rights
+/// that takes. Empty when nothing is selected.
+pub fn privileges(items: &[PlanItem]) -> Vec<Privilege> {
+    let mut v: Vec<Privilege> = Vec::new();
+    for i in selected(items) {
+        let m = &i.choice.manager;
+        match v.iter_mut().find(|p| &p.manager == m) {
+            Some(p) => p.count += 1,
+            None => {
+                let (admin, how) = privilege_of(m);
+                v.push(Privilege { manager: m.clone(), count: 1, admin, how });
+            }
+        }
+    }
+    v
+}
+
+fn utc_text(unix: u64) -> String {
+    let sec = unix % 86_400;
+    format!("{} {:02}:{:02} UTC", ymd(unix), sec / 3600, sec % 3600 / 60)
+}
+
+/// Header lines (already commented) about rights and about how fresh the availability check is.
+fn script_notes(items: &[PlanItem], opts: &ScriptOpts, comment: &str) -> String {
+    let mut s = String::new();
+    let pv = privileges(items);
+    if !pv.is_empty() {
+        let _ = writeln!(s, "{comment} This script runs package managers with YOUR privileges. Read it before you run it:");
+        for p in &pv {
+            let _ = writeln!(s, "{comment}   - {} package{} with {}: {}", p.count, if p.count == 1 { "" } else { "s" }, comment_safe(apps::manager(&p.manager).map(|d| d.name).unwrap_or(&p.manager)), p.how);
+        }
+    }
+    let inst = selected(items);
+    let (found, total) = (inst.iter().filter(|i| i.choice.available == Some(true)).count(), inst.len());
+    match opts.checked_unix {
+        Some(t) => {
+            let _ = writeln!(s, "{comment} Availability was checked on {}: {found} of {total} selected packages were found in the repositories. Packages come and go, so check again if this is more than a day old.", utc_text(t));
+        }
+        None if total > 0 => {
+            let _ = writeln!(s, "{comment} Availability was NOT checked: some of these packages may not exist in the target's repositories. Check first (carryall apps plan --check, or the Check availability button).");
+        }
+        None => {}
+    }
+    s
 }
 
 /// Package ids are interpolated into shell commands, so only a strict alphabet is allowed.
@@ -523,7 +672,7 @@ pub fn is_safe_pkg(p: &str) -> bool {
     let mut parts = p.split(' ');
     let name = parts.next().unwrap_or("");
     let flag_ok = parts.all(|f| f == "--classic");
-    !name.is_empty() && flag_ok && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | ':' | '@' | '/' | '-'))
+    !name.is_empty() && !name.starts_with('-') && flag_ok && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | ':' | '@' | '/' | '-'))
 }
 
 fn comment_safe(s: &str) -> String {
@@ -546,7 +695,14 @@ fn selected<'a>(items: &'a [PlanItem]) -> Vec<Install<'a>> {
             if !c.candidates.iter().all(|p| is_safe_pkg(p)) || !seen.insert((c.manager.clone(), c.pkg().to_string())) {
                 return None;
             }
-            Some(Install { choice: c, for_name: if c.is_alt { format!("{} (instead of {})", c.entry_name, i.name) } else { c.entry_name.clone() } })
+            let for_name = if c.guess {
+                format!("{} (package with the same name, not checked to be the same program)", i.name)
+            } else if c.is_alt {
+                format!("{} (instead of {})", c.entry_name, i.name)
+            } else {
+                c.entry_name.clone()
+            };
+            Some(Install { choice: c, for_name })
         })
         .collect()
 }
@@ -572,11 +728,13 @@ fn sh_install(manager: &str, pkg: &str, dry: bool) -> String {
         "apt" => if dry { format!("apt-get install -s -y {name}") } else { format!("$SUDO apt-get install -y {name}") },
         "dnf" | "yum" => if dry { format!("{manager} install --assumeno {name}") } else { format!("$SUDO {manager} install -y {name}") },
         "pacman" => if dry { format!("pacman -Sp --needed --noconfirm {name}") } else { format!("$SUDO pacman -S --needed --noconfirm {name}") },
+        // $AUR is set (and checked) at the top of the AUR section of the script; it never runs as root.
+        "aur" => if dry { format!("\"$AUR\" -Si {name}") } else { format!("\"$AUR\" -S --needed --noconfirm {name}") },
         "zypper" => if dry { format!("zypper --non-interactive install --dry-run {name}") } else { format!("$SUDO zypper --non-interactive install --auto-agree-with-licenses {name}") },
         "apk" => if dry { format!("apk add --simulate {name}") } else { format!("$SUDO apk add {name}") },
         "xbps" => if dry { format!("xbps-install -Sn {name}") } else { format!("$SUDO xbps-install -Sy {name}") },
         "portage" => if dry { format!("emerge -p --noreplace {name}") } else { format!("$SUDO emerge --noreplace {name}") },
-        "nix" => if dry { format!("nix-env -iA nixpkgs.{name} --dry-run") } else { format!("nix-env -iA nixpkgs.{name}") },
+        "nix" => if dry { format!("nix-env -f '<nixpkgs>' -iA {name} --dry-run") } else { format!("nix-env -f '<nixpkgs>' -iA {name}") },
         "flatpak" => if dry { format!("flatpak remote-info flathub {name}") } else { format!("flatpak install -y --noninteractive flathub {name}") },
         "snap" => if dry { format!("snap info {name}") } else { format!("$SUDO snap install {name} {flags}").trim_end().to_string() },
         "brew" => match name.strip_prefix("cask:") {
@@ -608,6 +766,7 @@ fn sh_exists(manager: &str) -> Option<&'static str> {
         "apt" => "apt-cache policy \"$1\" 2>/dev/null | grep -q 'Candidate: [^(]'",
         "dnf" | "yum" => "dnf -q repoquery \"$1\" 2>/dev/null | grep -q .",
         "pacman" => "pacman -Si \"$1\" >/dev/null 2>&1",
+        "aur" => "\"$AUR\" -Si \"$1\" >/dev/null 2>&1",
         "zypper" => "zypper --non-interactive --quiet search --match-exact -t package \"$1\" 2>/dev/null | grep -q '|'",
         "apk" => "apk search -e \"$1\" 2>/dev/null | grep -q .",
         "xbps" => "xbps-query -R \"$1\" >/dev/null 2>&1",
@@ -620,6 +779,7 @@ fn script_sh(items: &[PlanItem], target: &Target, opts: &ScriptOpts) -> String {
     let mut s = String::new();
     s.push_str("#!/bin/sh\n# Generated by Carryall. Review it, then run:  sh install-apps.sh\n");
     let _ = writeln!(s, "# Target: {}", comment_safe(&target.label));
+    s.push_str(&script_notes(items, opts, "#"));
     s.push_str("set -u\nSUDO=\"\"\nif [ \"$(id -u)\" -ne 0 ]; then\n  if command -v sudo >/dev/null 2>&1; then SUDO=\"sudo\"; elif command -v doas >/dev/null 2>&1; then SUDO=\"doas\"; fi\nfi\n");
     if target.managers.iter().any(|m| m == "apt") {
         s.push_str("export DEBIAN_FRONTEND=noninteractive\n");
@@ -634,7 +794,7 @@ fn script_sh(items: &[PlanItem], target: &Target, opts: &ScriptOpts) -> String {
         s.push_str("echo 'Nothing selected to install.'\nexit 0\n");
         return s;
     }
-    let native = target.managers.iter().find(|m| !matches!(m.as_str(), "flatpak" | "snap" | "brew")).cloned().unwrap_or_default();
+    let native = target.managers.iter().find(|m| !matches!(m.as_str(), "flatpak" | "snap" | "brew" | "aur")).cloned().unwrap_or_default();
 
     for m in managers {
         let list: Vec<&Install> = inst.iter().filter(|i| &i.choice.manager == m).collect();
@@ -673,8 +833,14 @@ fn script_sh(items: &[PlanItem], target: &Target, opts: &ScriptOpts) -> String {
                 }
                 s.push_str("esac\n");
             }
+            "aur" => {
+                s.push_str("# AUR packages are built on this machine from recipes (PKGBUILDs) written by volunteers and not reviewed by Arch.\n# Read a recipe first if you want to:  yay -G <package>   (or: paru -G <package>)\n");
+                s.push_str("AUR=\"$(command -v yay || command -v paru || true)\"\n");
+                s.push_str("if [ -z \"$AUR\" ]; then echo 'No AUR helper (yay or paru) is installed; skipping AUR packages'; SKIPAUR=1\nelif [ \"$(id -u)\" -eq 0 ]; then echo 'AUR packages cannot be built as root. Run this script as your normal user to install them; skipping AUR packages'; SKIPAUR=1\nfi\n");
+            }
             "snap" => s.push_str("command -v snap >/dev/null 2>&1 || { echo 'snapd is not installed; skipping Snap packages'; SKIPSNAP=1; }\n"),
             "brew" => s.push_str("command -v brew >/dev/null 2>&1 || { echo 'Homebrew is not installed; skipping'; SKIPBREW=1; }\n"),
+            "nix" => s.push_str("# On NixOS you may prefer to add these to environment.systemPackages instead of installing them into your profile.\n# Some apps (Discord, Steam, Visual Studio Code...) are proprietary (\"unfree\") in nixpkgs; this allows them for this script only.\nexport NIXPKGS_ALLOW_UNFREE=1\nnix-instantiate --find-file nixpkgs >/dev/null 2>&1 || { echo 'nixpkgs was not found in NIX_PATH (no channel set up?); skipping Nix packages'; SKIPNIX=1; }\n"),
             _ => {
                 if opts.refresh {
                     if let Some(r) = sh_refresh(m, opts.dry_run) {
@@ -689,7 +855,9 @@ fn script_sh(items: &[PlanItem], target: &Target, opts: &ScriptOpts) -> String {
             let call = if opts.dry_run && matches!(m.as_str(), "dnf" | "yum") { "dry_dnf" } else { "run" };
             let skip = match m.as_str() {
                 "snap" => "[ \"${SKIPSNAP:-0}\" = 1 ] || ",
+                "aur" => "[ \"${SKIPAUR:-0}\" = 1 ] || ",
                 "brew" => "[ \"${SKIPBREW:-0}\" = 1 ] || ",
+                "nix" => "[ \"${SKIPNIX:-0}\" = 1 ] || ",
                 _ => "",
             };
             if cands.len() > 1 && sh_exists(m).is_some() {
@@ -713,6 +881,7 @@ fn script_ps1(items: &[PlanItem], target: &Target, opts: &ScriptOpts) -> String 
     let mut s = String::new();
     s.push_str("# Generated by Carryall. Review it, then run in PowerShell:  powershell -ExecutionPolicy Bypass -File install-apps.ps1\n");
     let _ = writeln!(s, "# Target: {}", comment_safe(&target.label));
+    s.push_str(&script_notes(items, opts, "#"));
     s.push_str("$ErrorActionPreference = 'Stop'\n$ok = 0; $skip = 0; $fail = @()\n");
     s.push_str("# Runs one install step. A missing tool is skipped; a failing command (or a command that can't be found) counts as failed.\n");
     s.push_str("function Run($name, $tool, [scriptblock]$cmd) {\n");
@@ -764,6 +933,28 @@ pub struct Listed {
     pub id: String,
     /// Catalog category, or "Other" for apps the catalog doesn't know.
     pub category: String,
+    /// A licence or sign-in the app needs again on a new computer.
+    pub licence: Option<String>,
+    /// Where the app keeps its settings on the old computer (to back that folder up by hand).
+    pub settings: Option<String>,
+}
+
+/// `{config}/Code/User` as it would be written on the old computer's system.
+fn settings_hint(e: &Entry, os: &str) -> Option<String> {
+    let c = e.config.iter().find(|c| c.os == os)?;
+    let win = os == "windows";
+    let (base, rest) = c.path.split_once('/')?;
+    let base = match (base, win) {
+        ("{config}", true) | ("{data}", true) => "%APPDATA%",
+        ("{config}", false) => "~/.config",
+        ("{local}", true) => "%LOCALAPPDATA%",
+        ("{local}", false) | ("{data}", false) => "~/.local/share",
+        ("{home}", true) => "%USERPROFILE%",
+        ("{home}", false) => "~",
+        _ => return None,
+    };
+    let p = format!("{base}/{rest}");
+    Some(if win { p.replace('/', "\\") } else { p })
 }
 
 /// The apps on the old computer, for people to read (not for installing). Everything Carryall
@@ -813,10 +1004,13 @@ pub fn listed_apps(inv: &Inventory, all: bool) -> Vec<Listed> {
                 named.push(!id_only(a));
                 out.push(Listed {
                     name: a.name.clone(),
-                    version: a.version.clone(),
+                    // A web app has no version; its address (shortened for display) is what identifies it.
+                    version: if a.source == "webapp" { shown_url(&a.id).unwrap_or_default() } else { a.version.clone() },
                     source: String::new(),
                     id: a.id.clone(),
-                    category: entry.map(|e| e.cat.clone()).unwrap_or_else(|| "Other".into()),
+                    category: if a.source == "webapp" { "Web apps".into() } else { entry.map(|e| e.cat.clone()).unwrap_or_else(|| "Other".into()) },
+                    licence: entry.and_then(|e| e.licence.clone()),
+                    settings: entry.and_then(|e| settings_hint(e, &inv.os)),
                 });
             }
         }
@@ -844,6 +1038,26 @@ fn ymd(unix: u64) -> String {
 
 /// Plain text for a Markdown line: the names come from another computer, so strip anything that
 /// could be formatting or markup.
+/// A web app's address as it is shown in readable lists and reports: without a login name or password, query or
+/// fragment (any of which can hold a secret token). The backup itself keeps the full address. None if what is left
+/// is not a plain http(s) address that is safe inside a Markdown code span.
+fn shown_url(u: &str) -> Option<String> {
+    let (scheme, rest) = u.split_once("://")?;
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(end);
+    let host = authority.rsplit('@').next().unwrap_or(authority);
+    let path = tail.split(['?', '#']).next().unwrap_or("");
+    let shown = format!("{scheme}://{host}{path}");
+    is_plain_url(&shown).then_some(shown)
+}
+
+/// An http(s) address that is safe to print inside a Markdown code span.
+fn is_plain_url(u: &str) -> bool {
+    (u.starts_with("https://") || u.starts_with("http://"))
+        && u.len() <= 2048
+        && u.chars().all(|c| c.is_ascii_alphanumeric() || "-._~:/?#@!$&()*+,;=%[]".contains(c))
+}
+
 fn md_clean(s: &str) -> String {
     s.chars().map(|c| if c.is_control() || "*`|<>[]\\_#".contains(c) { ' ' } else { c }).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ").chars().take(120).collect()
 }
@@ -863,7 +1077,7 @@ pub fn inventory_markdown(inv: &Inventory) -> String {
     }
     facts.push(format!("{} apps", apps.len()));
     let _ = writeln!(s, "{}\n", facts.join(" · "));
-    let _ = writeln!(s, "> A record of what was installed on the old computer, for your reference. Carryall never installs anything unless you ask it to: use the Apps page (or `carryall apps script`) if you want help installing these on another system.\n");
+    let _ = writeln!(s, "> A record of what was installed on the old computer, for your reference. Licence keys and sign-ins cannot be read from an app, so where an app needs one this says so. Carryall never installs anything unless you ask it to: use the Apps page (or `carryall apps script`) if you want help installing these on another system.\n");
     let mut current = String::new();
     for l in &apps {
         if l.category != current {
@@ -873,8 +1087,20 @@ pub fn inventory_markdown(inv: &Inventory) -> String {
             current = l.category.clone();
             let _ = writeln!(s, "## {}\n", md_clean(&current));
         }
+        if l.category == "Web apps" {
+            // Addresses keep their underscores and punctuation, so they go in a code span (shown_url checked them).
+            let _ = if l.version.is_empty() { writeln!(s, "- {}", md_clean(&l.name)) } else { writeln!(s, "- {} · `{}`", md_clean(&l.name), l.version) };
+            continue;
+        }
         let ver = if l.version.is_empty() { String::new() } else { format!(" {}", md_clean(&l.version)) };
         let _ = writeln!(s, "- {}{} · {}", md_clean(&l.name), ver, md_clean(&l.source));
+        if let Some(n) = &l.licence {
+            let _ = writeln!(s, "  - Licence or sign-in: {}", md_clean(n));
+        }
+        if let Some(p) = &l.settings {
+            // the catalog's own paths: letters, digits and a few separators, so safe in a code span
+            let _ = writeln!(s, "  - Settings are kept in `{p}`. Carryall does not copy them unless you add that folder to a backup.");
+        }
     }
     if hidden > 0 {
         let _ = writeln!(s, "\n---\n\n{hidden} more packages (libraries, drivers, runtimes and system components) were installed too. They are kept in the backup's app list.");
@@ -901,9 +1127,32 @@ pub fn report_markdown(inv: &Inventory, target: &Target, items: &[PlanItem]) -> 
             (Kind::Unavailable, _) => {
                 let _ = writeln!(s, "- [ ] **{}**: no equivalent found.{}", it.name, it.note.as_ref().map(|n| format!(" {n}")).unwrap_or_default());
             }
+            (Kind::Unknown, Some(c)) if c.guess => {
+                let _ = writeln!(s, "- [{mark}] {}: not in the catalog. Possible same-name package `{}` via {} (a guess: it may be a different program){}", comment_safe(&it.name), c.pkg(), c.manager, match c.available { Some(true) => ", found in the repositories", Some(false) => ", not found", None => ", not checked" });
+            }
             _ => {
                 let _ = writeln!(s, "- [ ] {}: not in the catalog, install manually", comment_safe(&it.name));
             }
+        }
+        if let Some(n) = &it.licence {
+            let _ = writeln!(s, "  - Licence or sign-in: {}", md_clean(n));
+        }
+    }
+    let pv = privileges(items);
+    if !pv.is_empty() {
+        let _ = writeln!(s, "\n## What installing needs\n");
+        for p in &pv {
+            let _ = writeln!(s, "- {} package{} with {}: {}", p.count, if p.count == 1 { "" } else { "s" }, md_clean(apps::manager(&p.manager).map(|d| d.name).unwrap_or(&p.manager)), p.how);
+        }
+    }
+    let web: Vec<&InstalledApp> = inv.apps.iter().filter(|a| a.source == "webapp").collect();
+    if !web.is_empty() {
+        let _ = writeln!(s, "\n## Web apps\n\nThese opened in a browser window of their own. They need no installing: open the address in any browser.\n");
+        for a in web {
+            let _ = match shown_url(&a.id) {
+                Some(u) => writeln!(s, "- {} · `{}`", md_clean(&a.name), u),
+                None => writeln!(s, "- {}", md_clean(&a.name)),
+            };
         }
     }
     s
@@ -924,6 +1173,91 @@ mod tests {
         }
     }
 
+    #[test]
+    fn apps_the_catalog_does_not_know_get_same_name_guesses_that_are_never_ticked() {
+        let linux = inv("linux", &[("htop", "htop", "apt"), ("Some Tool", "some-tool-git", "pacman"), ("Obscure Pro 2.1 (x64)", "x", "registry"), ("Weird Name!!", "x", "registry")]);
+        let t = preset_target("dnf").unwrap();
+        let items = build_plan(&linux, &t, None);
+        let get = |n: &str| items.iter().find(|i| i.name == n).unwrap();
+        let htop = get("htop");
+        assert_eq!(htop.kind, Kind::Unknown);
+        assert!(!htop.include, "a guess must never be ticked for the person");
+        let c = htop.chosen().expect("a guess is offered");
+        assert!(c.guess && c.manager == "dnf" && c.candidates.first().map(String::as_str) == Some("htop"));
+        // flatpak ids cannot be guessed from a name, so no flatpak guess
+        assert!(htop.choices.iter().all(|c| c.manager != "flatpak" && c.guess));
+        // names from a Windows app list become package-style names
+        assert_eq!(guess_names(&InstalledApp { name: "Obscure Pro 2.1 (x64)".into(), id: "x".into(), version: String::new(), source: "registry".into(), manual: true }), vec!["obscure-pro", "obscurepro"]);
+        assert_eq!(guess_names(&InstalledApp { name: "x".into(), id: "Vendor.Product".into(), version: String::new(), source: "winget".into(), manual: true }), vec!["product"]);
+        assert_eq!(guess_names(&InstalledApp { name: "ab".into(), id: "-rf".into(), version: String::new(), source: "apt".into(), manual: true }), Vec::<String>::new());
+        assert!(get("Weird Name!!").choices.iter().all(|c| c.candidates.iter().all(|p| is_safe_pkg(p))));
+        // after a repository check the found guess is selectable, still not ticked, and a missing one is not offered
+        let mut items = items;
+        let mut res = HashMap::new();
+        res.insert(("dnf".to_string(), "htop".to_string()), true);
+        res.insert(("dnf".to_string(), "some-tool-git".to_string()), false);
+        apply_availability(&mut items, &res);
+        let htop = items.iter().find(|i| i.name == "htop").unwrap();
+        assert_eq!(htop.chosen().map(|c| c.available), Some(Some(true)));
+        assert!(!htop.include);
+        let st = items.iter().find(|i| i.name == "Some Tool").unwrap();
+        assert!(st.chosen().is_none() || st.chosen().unwrap().available != Some(false));
+        // ticking it adds a clearly worded line to the script, and the report says it is a guess
+        let mut items = items;
+        items.iter_mut().find(|i| i.name == "htop").unwrap().include = true;
+        let sh = script(&items, &t, &ScriptOpts::default());
+        assert!(sh.contains("dnf install -y htop") && sh.contains("not checked to be the same program"), "{sh}");
+        assert!(report_markdown(&linux, &t, &items).contains("a guess: it may be a different program"));
+        // not ticked: not in the script
+        items.iter_mut().for_each(|i| i.include = false);
+        assert!(!script(&items, &t, &ScriptOpts::default()).contains("htop"));
+    }
+
+    #[test]
+    fn scripts_say_what_runs_with_privileges_and_how_fresh_the_check_is() {
+        let t = preset_target("apt").unwrap();
+        let i = inv("windows", &[("Mozilla Firefox (x64 en-US)", "x", "registry"), ("VLC media player", "x", "registry"), ("Steam", "Valve.Steam", "winget")]);
+        let mut items = build_plan(&i, &t, None);
+        let pv = privileges(&items);
+        assert!(!pv.is_empty() && pv.iter().all(|p| p.count >= 1));
+        assert!(pv.iter().any(|p| p.manager == "apt" && p.admin), "{pv:?}");
+        let s = script(&items, &t, &ScriptOpts::default());
+        assert!(s.contains("runs package managers with YOUR privileges") && s.contains("through sudo"), "{s}");
+        assert!(s.contains("Availability was NOT checked"), "an unchecked plan must say so: {s}");
+        // 2024-01-02 03:04:05 UTC
+        let checked = 1_704_164_645;
+        for it in &mut items {
+            for c in &mut it.choices {
+                c.available = Some(true);
+            }
+        }
+        let s = script(&items, &t, &ScriptOpts { checked_unix: Some(checked), ..Default::default() });
+        assert!(s.contains("Availability was checked on 2024-01-02 03:04 UTC") && s.contains("were found in the repositories"), "{s}");
+        // nothing selected: no notes about rights
+        items.iter_mut().for_each(|i| i.include = false);
+        assert!(privileges(&items).is_empty());
+        assert!(!script(&items, &t, &ScriptOpts::default()).contains("YOUR privileges"));
+        // Windows scripts carry the notes too, as PowerShell comments
+        let w = preset_target("windows").unwrap();
+        let wi = build_plan(&inv("linux", &[("firefox-esr", "firefox-esr", "apt")]), &w, None);
+        let ps = script(&wi, &w, &ScriptOpts::default());
+        assert!(ps.contains("# This script runs package managers with YOUR privileges") && ps.contains("UAC"), "{ps}");
+    }
+
+    #[test]
+    fn the_readable_list_says_where_settings_live_and_what_needs_a_licence() {
+        let win = inv("windows", &[("Visual Studio Code", "x", "registry"), ("Microsoft 365 - en-us", "O365", "registry"), ("7-Zip 23.01 (x64)", "7-Zip", "registry")]);
+        let md = inventory_markdown(&win);
+        assert!(md.contains("Settings are kept in `%APPDATA%\\Code\\User`"), "{md}");
+        assert!(md.contains("Licence or sign-in: Needs a Microsoft 365 or Office licence"), "{md}");
+        let lin = inv("linux", &[("code", "code", "pacman"), ("vlc", "vlc", "apt")]);
+        let md = inventory_markdown(&lin);
+        assert!(md.contains("`~/.config/Code/User`") && md.contains("`~/.config/vlc`"), "{md}");
+        let listed = listed_apps(&win, false);
+        assert!(listed.iter().any(|l| l.licence.is_some()) && listed.iter().any(|l| l.settings.is_some()));
+        assert!(listed.iter().find(|l| l.name.starts_with("7-Zip")).is_some_and(|l| l.licence.is_none() && l.settings.is_none()));
+    }
+
     fn windows_inv() -> Inventory {
         inv(
             "windows",
@@ -936,6 +1270,68 @@ mod tests {
                 ("Mozilla.Firefox", "Mozilla.Firefox", "winget"),
             ],
         )
+    }
+
+    #[test]
+    fn omarchy_uses_the_aur_for_what_arch_does_not_ship() {
+        let t = preset_target("omarchy").unwrap();
+        assert_eq!(t.managers, vec!["pacman", "aur", "flatpak"]);
+        let wanted = inv("windows", &[("Spotify", "Spotify.Spotify", "winget"), ("Discord", "Discord.Discord", "winget"), ("Mozilla Firefox", "Mozilla.Firefox", "winget")]);
+        let items = build_plan(&wanted, &t, None);
+        let find = |n: &str| items.iter().find(|i| i.name == n).unwrap_or_else(|| panic!("no item {n}"));
+        // not in Arch's repositories: AUR first, Flatpak as the fallback
+        let spotify = find("Spotify");
+        assert_eq!(spotify.chosen().unwrap().manager, "aur");
+        assert_eq!(spotify.chosen().unwrap().pkg(), "spotify");
+        assert!(spotify.choices.iter().any(|c| c.manager == "flatpak"));
+        // in Arch's repositories (extra): the official package, never the AUR
+        assert_eq!(find("Discord").chosen().unwrap().manager, "pacman");
+        assert_eq!(find("Discord").chosen().unwrap().pkg(), "discord");
+        assert_eq!(find("Mozilla Firefox").chosen().unwrap().manager, "pacman");
+        // plain Arch (no AUR in the preset) must not use it
+        let arch = preset_target("pacman").unwrap();
+        assert!(build_plan(&wanted, &arch, None).iter().all(|i| i.choices.iter().all(|c| c.manager != "aur")));
+
+        let s = script(&items, &t, &ScriptOpts::default());
+        assert!(s.contains("\"$AUR\" -S --needed --noconfirm spotify"), "{s}");
+        assert!(!s.contains("$SUDO \"$AUR\"") && !s.contains("sudo yay"), "an AUR helper must never run through sudo:\n{s}");
+        assert!(s.contains("cannot be built as root") && s.contains("SKIPAUR=1") && s.contains("[ \"${SKIPAUR:-0}\" = 1 ] || run"), "{s}");
+        assert!(s.contains("yay -G"), "the script should say how to read a recipe first");
+        let dry = script(&items, &t, &ScriptOpts { dry_run: true, refresh: true, ..Default::default() });
+        assert!(dry.contains("\"$AUR\" -Si spotify") && !dry.contains("--noconfirm spotify"), "{dry}");
+    }
+
+    #[test]
+    fn nix_scripts_work_with_any_channel_name_and_skip_when_there_is_none() {
+        let t = preset_target("nix").unwrap();
+        let items = build_plan(&windows_inv(), &t, None);
+        let real = script(&items, &t, &ScriptOpts::default());
+        assert!(real.contains("nix-env -f '<nixpkgs>' -iA firefox"), "{real}");
+        assert!(!real.contains("nixpkgs.firefox"), "the channel must not be assumed to be called nixpkgs:\n{real}");
+        assert!(real.contains("export NIXPKGS_ALLOW_UNFREE=1"), "proprietary apps need this to install with nix-env:\n{real}");
+        assert!(real.contains("SKIPNIX=1") && real.contains("[ \"${SKIPNIX:-0}\" = 1 ] || run"), "{real}");
+        let dry = script(&items, &t, &ScriptOpts { dry_run: true, refresh: true, ..Default::default() });
+        assert!(dry.contains("-iA firefox --dry-run"), "{dry}");
+    }
+
+    #[test]
+    fn web_apps_are_listed_with_their_address_and_never_planned() {
+        let mut i = windows_inv();
+        i.apps.push(InstalledApp { name: "HEY".into(), id: "https://me:hunter2@app.hey.com/my_inbox?token=SECRET#frag".into(), version: String::new(), source: "webapp".into(), manual: true });
+        i.apps.push(InstalledApp { name: "Bad `name` [x](javascript:alert(1))".into(), id: "https://example.com/`evil`".into(), version: String::new(), source: "webapp".into(), manual: true });
+        let md = inventory_markdown(&i);
+        assert!(md.contains("## Web apps") && md.contains("- HEY · `https://app.hey.com/my_inbox`"), "{md}");
+        assert!(!md.contains("SECRET") && !md.contains("hunter2") && !md.contains("frag"), "login names, tokens and fragments must not be shown:\n{md}");
+        // the saved list keeps the real address
+        assert!(i.apps.iter().any(|a| a.id.contains("token=SECRET")));
+        assert!(!md.contains("`evil`") && !md.contains("](javascript"), "an address that is not plainly safe must not be written as a link:\n{md}");
+        let t = preset_target("omarchy").unwrap();
+        let items = build_plan(&i, &t, None);
+        assert!(items.iter().all(|it| !it.installed_as.iter().any(|n| n == "HEY")), "a web app is not an installable program");
+        let report = report_markdown(&i, &t, &items);
+        assert!(report.contains("## Web apps") && report.contains("`https://app.hey.com/my_inbox`") && !report.contains("SECRET"), "{report}");
+        assert_eq!(shown_url("http://localhost:8080?x=1").as_deref(), Some("http://localhost:8080"));
+        assert_eq!(shown_url("javascript://x/%0aalert(1)"), None);
     }
 
     #[test]
@@ -998,11 +1394,11 @@ mod tests {
     #[test]
     fn scripts_are_well_formed_and_safe() {
         let evil = inv("windows", &[("Firefox'; rm -rf / #", "x", "registry"), ("Mozilla Firefox", "x2", "registry")]);
-        for key in ["apt", "dnf", "pacman", "zypper", "apk", "xbps", "portage", "nix", "flatpak", "windows"] {
+        for key in ["apt", "dnf", "pacman", "omarchy", "zypper", "apk", "xbps", "portage", "nix", "flatpak", "windows"] {
             let t = preset_target(key).unwrap();
             let items = build_plan(&windows_inv(), &t, None);
             for dry in [false, true] {
-                let s = script(&items, &t, &ScriptOpts { dry_run: dry, refresh: true });
+                let s = script(&items, &t, &ScriptOpts { dry_run: dry, refresh: true, ..Default::default() });
                 assert!(!s.contains("rm -rf"), "{key}");
                 assert!(s.lines().count() > 8, "{key} script too short:\n{s}");
             }
@@ -1018,14 +1414,14 @@ mod tests {
         let items = build_plan(&windows_inv(), &t, None);
         let real = script(&items, &t, &ScriptOpts::default());
         assert!(real.contains("pacman -Syu --noconfirm") && !real.contains("pacman -Sy --noconfirm"), "{real}");
-        let dry = script(&items, &t, &ScriptOpts { dry_run: true, refresh: true });
+        let dry = script(&items, &t, &ScriptOpts { dry_run: true, refresh: true, ..Default::default() });
         assert!(!dry.contains("pacman -Sy"), "a dry run must not refresh or upgrade:\n{dry}");
         // RHEL clones need EPEL: enabled by a real run, only mentioned by a dry run
         let t = preset_target("dnf").unwrap();
         let items = build_plan(&windows_inv(), &t, None);
         let real = script(&items, &t, &ScriptOpts::default());
         assert!(real.contains("almalinux|rocky|centos|ol") && real.contains("dnf install -y epel-release"), "{real}");
-        let dry = script(&items, &t, &ScriptOpts { dry_run: true, refresh: true });
+        let dry = script(&items, &t, &ScriptOpts { dry_run: true, refresh: true, ..Default::default() });
         assert!(!dry.contains("dnf install -y epel-release"), "a dry run must not enable repositories");
         let w = preset_target("windows").unwrap();
         let ps = script(&build_plan(&inv("linux", &[("gimp", "gimp", "apt")]), &w, None), &w, &ScriptOpts::default());

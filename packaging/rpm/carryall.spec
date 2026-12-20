@@ -4,16 +4,26 @@
 %global _build_id_links none
 
 Name:           carryall
-Version:        %{?pkgversion}%{!?pkgversion:0.1.0}
+Version:        %{?pkgversion}%{!?pkgversion:0.1.1}
 Release:        1%{?dist}
 Summary:        Carry your files and app list between Windows and Linux
 License:        MIT
 URL:            https://github.com/jvikramsrd/carryall
 BuildArch:      x86_64
 Recommends:     xdg-desktop-portal
-Recommends:     dbus-libs
-Recommends:     libxkbcommon
-Recommends:     libwayland-client
+# The window toolkit loads these when the program starts. They are named by library, not by package, because the
+# package names differ between Fedora, RHEL and openSUSE. Wayland needs the first six, an X11 session the rest.
+Recommends:     libxkbcommon.so.0()(64bit)
+Recommends:     libwayland-client.so.0()(64bit)
+Recommends:     libwayland-egl.so.1()(64bit)
+Recommends:     libwayland-cursor.so.0()(64bit)
+Recommends:     libEGL.so.1()(64bit)
+Recommends:     libdbus-1.so.3()(64bit)
+Recommends:     libX11.so.6()(64bit)
+Recommends:     libxkbcommon-x11.so.0()(64bit)
+Recommends:     libXcursor.so.1()(64bit)
+Recommends:     libXi.so.6()(64bit)
+Recommends:     libXrandr.so.2()(64bit)
 Suggests:       zenity
 
 %description
@@ -46,5 +56,7 @@ install -Dm644 %{_sourcedir}/LICENSE %{buildroot}%{_licensedir}/%{name}/LICENSE
 %license %{_licensedir}/%{name}/LICENSE
 
 %changelog
+* Sun Dec 20 2026 Jyothi Vikrama Simha Reddy Dirisinapu <169219183+jvikramsrd@users.noreply.github.com> - 0.1.1-1
+- Fixes a path traversal in restore, adds incremental and scheduled backups, settings folders and same-name guesses
 * Sun Dec 20 2026 Jyothi Vikrama Simha Reddy Dirisinapu <169219183+jvikramsrd@users.noreply.github.com> - 0.1.0-1
 - First release

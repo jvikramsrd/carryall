@@ -142,11 +142,20 @@ check "plan Linux -> Windows" "$PB" apps plan --from "$FIX/linux-apps.json" --ta
 "$PB" apps script --from "$FIX/windows-apps.json" --target "$MGR" --check --dry-run --no-refresh -o "$WORK/dry.sh" >/dev/null 2>"$WORK/gen.err" \
   && ok "generate dry-run script" || { bad "generate dry-run script"; sed 's/^/    | /' "$WORK/gen.err" | tail; }
 check "script is valid sh" sh -n "$WORK/dry.sh"
+"$PB" apps script --from "$FIX/windows-apps.json" --target "$MGR" --check --guesses --dry-run --no-refresh -o "$WORK/guess.sh" >/dev/null 2>"$WORK/guess.err" \
+  && sh -n "$WORK/guess.sh" && ! grep -qi 'obscure' "$WORK/guess.sh" && grep -q 'Availability was checked' "$WORK/guess.sh" && grep -q 'runs package managers with YOUR privileges' "$WORK/guess.sh" \
+  && ok "--guesses leaves out a same-name guess that is not in the repositories; the script states the rights it needs and when availability was checked" \
+  || { bad "--guesses script"; sed 's/^/    | /' "$WORK/guess.err" | tail; }
 sh "$WORK/dry.sh" >"$WORK/dry.out" 2>&1
 rc=$?
 tail -n 3 "$WORK/dry.out" | sed 's/^/    dry-run: /'
 if [ $rc -eq 0 ]; then ok "dry-run of the Windows plan succeeds on $MGR"
-else bad "dry-run of the Windows plan failed on $MGR"; sed -n '/^Failed:/,$p' "$WORK/dry.out" | sed 's/^/    | /' | head -n 20; fi
+else
+  bad "dry-run of the Windows plan failed on $MGR"
+  sed -n '/^Failed:/,$p' "$WORK/dry.out" | sed 's/^/    | /' | head -n 20
+  echo "    --- the package manager's own messages (errors and problems):"
+  grep -i -B2 -A6 -E "problem|error|conflict|nothing provides|not found|cannot|failed|timeout|curl" "$WORK/dry.out" | grep -v '^==>' | head -n 60 | sed 's/^/    | /'
+fi
 
 # ---------------------------------------------------------------- 5. real install through the generated script
 "$PB" apps script --from "$FIX/real-install.json" --target "$MGR" --check --no-refresh -o "$WORK/real.sh" >/dev/null 2>&1 && ok "generate real install script" || bad "generate real install script"
@@ -197,7 +206,7 @@ if [ -n "$LIST" ] && grep -q '^# Apps on' "$LIST" && grep -q 'never installs any
 check "restore --no-app-list" "$PB" restore --no-app-list "$WORK/lin.tar.zst.enc" "$WORK/restored-nolist"
 if [ -z "$(first_match "$WORK"/restored-nolist/Apps\ from\ *.md)" ] && [ -f "$WORK/restored-nolist/Docs/a.txt" ]; then ok "--no-app-list restores the files but writes no list"; else bad "--no-app-list did not behave"; fi
 "$PB" apps list --from "$WORK/lin.tar.zst.enc" >"$WORK/list.md" 2>&1 && grep -q '^# Apps on' "$WORK/list.md" && ok "apps list shows the list stored in the archive" || { bad "apps list from archive"; sed 's/^/    | /' "$WORK/list.md" | tail; }
-"$PB" apps list --from "$WORK/lin.tar.zst.enc" --format csv >"$WORK/list.csv" 2>&1 && [ "$(head -n 1 "$WORK/list.csv")" = "name,version,source,package,category" ] && ok "apps list --format csv" || bad "apps list --format csv"
+"$PB" apps list --from "$WORK/lin.tar.zst.enc" --format csv >"$WORK/list.csv" 2>&1 && [ "$(head -n 1 "$WORK/list.csv")" = "name,version,source,package,category,licence_or_sign_in,settings_folder" ] && ok "apps list --format csv" || bad "apps list --format csv"
 "$PB" apps list --from "$WORK/lin.tar.zst.enc" --format json -o "$WORK/list.json" >/dev/null 2>&1 && grep -q '"apps"' "$WORK/list.json" && ok "apps list --format json -o file" || bad "apps list --format json -o file"
 "$PB" apps plan --from "$WORK/lin.tar.zst.enc" --target "$MGR" >"$WORK/fromarchive.txt" 2>&1 && grep -q '^# App migration plan' "$WORK/fromarchive.txt" && ok "app list read back from the archive" || { bad "reading app list from archive"; sed 's/^/    | /' "$WORK/fromarchive.txt" | tail; }
 if CARRYALL_PASSWORD="wrong-password" "$PB" verify "$WORK/lin.tar.zst.enc" >"$WORK/wrongpw.txt" 2>&1; then bad "wrong password was accepted"; else ok "wrong password rejected"; fi

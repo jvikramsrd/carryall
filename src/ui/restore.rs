@@ -156,7 +156,7 @@ impl App {
                 ui.label(RichText::new(if n == 0 { "Tick at least one folder.".to_string() } else { format!("{} files · {}", core::fmt_int(files), core::human(bytes)) }).size(12.5).color(if n == 0 { p.warn } else { p.muted }));
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if widgets::button_i(ui, "Restore", Btn::Primary, n > 0, Some(Icon::Restore)).clicked() {
+                if widgets::button_i(ui, "Restore", Btn::Primary, n > 0 && !self.restore.pick.chain_blocking(), Some(Icon::Restore)).clicked() {
                     let all = selected.len() == h.labels.len();
                     let opts = RestoreOptions {
                         archive: self.restore.pick.path.clone().unwrap_or_default(),
@@ -166,6 +166,7 @@ impl App {
                         labels: (!all).then_some(selected.clone()),
                         conflict: self.restore.conflict,
                         save_app_list: h.has_apps && self.restore.app_list,
+                        bases: self.restore.pick.bases.clone(),
                     };
                     self.settings.conflict = opts.conflict;
                     let _ = self.settings.save();

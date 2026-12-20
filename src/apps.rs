@@ -41,6 +41,7 @@ pub const MANAGERS: &[ManagerDef] = &[
     ManagerDef { key: "dnf", name: "DNF (Fedora, RHEL, Alma, Rocky)", os: Os::Linux, bin: "dnf", probe: &["--version"] },
     ManagerDef { key: "yum", name: "YUM (older RHEL/CentOS)", os: Os::Linux, bin: "yum", probe: &["--version"] },
     ManagerDef { key: "pacman", name: "pacman (Arch, Manjaro, EndeavourOS)", os: Os::Linux, bin: "pacman", probe: &["--version"] },
+    ManagerDef { key: "aur", name: "AUR (Arch User Repository, via yay or paru)", os: Os::Linux, bin: "pacman", probe: &["--version"] },
     ManagerDef { key: "zypper", name: "zypper (openSUSE, SLE)", os: Os::Linux, bin: "zypper", probe: &["--version"] },
     ManagerDef { key: "apk", name: "apk (Alpine, postmarketOS)", os: Os::Linux, bin: "apk", probe: &["--version"] },
     ManagerDef { key: "xbps", name: "XBPS (Void)", os: Os::Linux, bin: "xbps-install", probe: &["--version"] },
@@ -113,7 +114,12 @@ pub fn distro() -> Distro {
     if this_os() == Os::Windows {
         return Distro { id: "windows".into(), id_like: vec![], name: "Windows".into() };
     }
-    fs::read_to_string("/etc/os-release").or_else(|_| fs::read_to_string("/usr/lib/os-release")).map(|t| parse_os_release(&t)).unwrap_or_default()
+    let mut d = fs::read_to_string("/etc/os-release").or_else(|_| fs::read_to_string("/usr/lib/os-release")).map(|t| parse_os_release(&t)).unwrap_or_default();
+    // Omarchy is Arch Linux with a Hyprland desktop on top and keeps Arch's os-release, so recognise it by its own folder.
+    if std::path::Path::new("/usr/share/omarchy").is_dir() && !d.name.to_lowercase().contains("omarchy") {
+        d.name = if d.name.is_empty() { "Omarchy".into() } else { format!("{} (Omarchy)", d.name) };
+    }
+    d
 }
 
 pub fn in_wsl() -> bool {
@@ -172,15 +178,83 @@ pub fn parse_names(text: &str, source: &str) -> Vec<InstalledApp> {
         .collect()
 }
 
-/// `pacman -Qe` → "name version".
+/// `pacman -Qen` → "name version".
 pub fn parse_pacman(text: &str) -> Vec<InstalledApp> {
+    parse_pacman_as(text, "pacman")
+}
+
+/// The same output for packages that did not come from the official repositories (`pacman -Qem`: the AUR,
+/// or anything built locally with makepkg).
+pub fn parse_pacman_as(text: &str, source: &str) -> Vec<InstalledApp> {
     text.lines()
         .filter_map(|l| {
             let mut it = l.split_whitespace();
             let n = it.next()?;
-            Some(app(n, n, it.next().unwrap_or(""), "pacman", true))
+            Some(app(n, n, it.next().unwrap_or(""), source, true))
         })
         .collect()
+}
+
+/// The AUR helper installed on this machine, if any. Installing from the AUR needs one.
+pub fn aur_helper() -> Option<&'static str> {
+    ["yay", "paru"].into_iter().find(|b| shell::exists(b, &["--version"]))
+}
+
+/// Web apps: user-level launchers that open one web address in a browser window of its own. Omarchy creates them
+/// with `omarchy-launch-webapp "<address>"`; Chromium-based browsers use `--app=<address>`. They are not
+/// packages, so no package manager lists them.
+pub fn parse_webapp_desktop(text: &str) -> Option<InstalledApp> {
+    let (mut name, mut exec, mut hidden, mut in_entry) = (None::<String>, None::<String>, false, false);
+    for line in text.lines() {
+        let l = line.trim();
+        if l.starts_with('[') {
+            in_entry = l == "[Desktop Entry]";
+            continue;
+        }
+        if !in_entry {
+            continue;
+        }
+        if let Some(v) = l.strip_prefix("Name=") {
+            name.get_or_insert_with(|| v.trim().to_string());
+        } else if let Some(v) = l.strip_prefix("Exec=") {
+            exec.get_or_insert_with(|| v.to_string());
+        } else if l == "Hidden=true" || l == "NoDisplay=true" {
+            hidden = true;
+        }
+    }
+    let exec = exec?;
+    if hidden || !(exec.contains("omarchy-launch-webapp") || exec.contains("--app=")) {
+        return None;
+    }
+    let start = ["https://", "http://"].iter().filter_map(|p| exec.find(p)).min()?;
+    let rest = &exec[start..];
+    let end = rest.find(|c: char| c.is_whitespace() || c == '"' || c == '\'').unwrap_or(rest.len());
+    let url = rest[..end].replace("%%", "%");
+    if url.len() > 2048 || url.chars().any(|c| c.is_control()) || url.split_once("://").is_none_or(|(_, h)| h.is_empty()) {
+        return None;
+    }
+    let name: String = name.filter(|n| !n.is_empty()).unwrap_or_else(|| url.clone()).replace("\\s", " ").chars().filter(|c| !c.is_control()).take(100).collect();
+    Some(app(&name, &url, "", "webapp", true))
+}
+
+/// Web-app launchers in the user's applications folder.
+fn scan_webapps() -> Vec<InstalledApp> {
+    let mut out: Vec<InstalledApp> = Vec::new();
+    let Some(dir) = dirs::data_dir().map(|d| d.join("applications")) else { return out };
+    let Ok(rd) = fs::read_dir(dir) else { return out };
+    for e in rd.flatten().take(5000) {
+        let path = e.path();
+        if path.extension().is_none_or(|x| x != "desktop") || e.metadata().map(|m| !m.is_file() || m.len() > 64 * 1024).unwrap_or(true) {
+            continue;
+        }
+        if let Some(a) = fs::read_to_string(&path).ok().and_then(|t| parse_webapp_desktop(&t)) {
+            if !out.iter().any(|o| o.id == a.id) {
+                out.push(a);
+            }
+        }
+    }
+    out.sort_by_key(|a| a.name.to_lowercase());
+    out
 }
 
 /// Split "name-1.2.3-r0" / "name-1.2.3_1" into (name, version) at the last "-<digit>".
@@ -403,7 +477,8 @@ pub fn scan_manager(key: &str) -> Vec<InstalledApp> {
                 .filter(|v| !v.is_empty());
             q.unwrap_or_else(rpm_all)
         }
-        "pacman" => shell::out("pacman", &["-Qe"], 60).map(|t| parse_pacman(&t)).unwrap_or_default(),
+        "pacman" => shell::out("pacman", &["-Qen"], 60).map(|t| parse_pacman(&t)).unwrap_or_default(),
+        "aur" => shell::out("pacman", &["-Qem"], 60).map(|t| parse_pacman_as(&t, "aur")).unwrap_or_default(),
         "zypper" => {
             let auto: HashSet<String> = fs::read_to_string("/var/lib/zypp/AutoInstalled")
                 .map(|t| t.lines().map(|l| l.trim().to_string()).collect())
@@ -506,6 +581,9 @@ pub fn scan() -> Inventory {
     for m in &managers {
         apps.extend(scan_manager(m));
     }
+    if os == Os::Linux {
+        apps.extend(scan_webapps());
+    }
     apps.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     Inventory {
         version: 1,
@@ -590,5 +668,73 @@ mod tests {
         assert_eq!(s[0].id, "7zip");
         assert!(is_noise("Microsoft Visual C++ 2015-2022 Redistributable (x64)"));
         assert!(!is_noise("Mozilla Firefox"));
+    }
+
+    #[test]
+    fn omarchy_web_app_launchers() {
+        let omarchy = "[Desktop Entry]\nVersion=1.0\nName=HEY\nExec=omarchy-launch-webapp \"https://app.hey.com/my%%20inbox\"\nTerminal=false\nType=Application\nIcon=hey\nStartupNotify=true\n";
+        let a = parse_webapp_desktop(omarchy).expect("an Omarchy web app");
+        assert_eq!((a.name.as_str(), a.id.as_str(), a.source.as_str()), ("HEY", "https://app.hey.com/my%20inbox", "webapp"));
+        let chromium = "[Desktop Entry]\nName=Calendar\nName[de]=Kalender\nExec=/usr/bin/chromium --app=https://calendar.example.org/ --class=cal\n";
+        assert_eq!(parse_webapp_desktop(chromium).unwrap().id, "https://calendar.example.org/");
+        // ordinary programs, hidden entries, other sections and unsafe addresses are not web apps
+        assert!(parse_webapp_desktop("[Desktop Entry]\nName=Firefox\nExec=firefox %u\n").is_none());
+        assert!(parse_webapp_desktop("[Desktop Entry]\nName=X\nNoDisplay=true\nExec=omarchy-launch-webapp \"https://x.test\"\n").is_none());
+        assert!(parse_webapp_desktop("[Desktop Entry]\nName=X\nExec=omarchy-launch-webapp \"javascript:alert(1)\"\n").is_none());
+        assert!(parse_webapp_desktop("[Desktop Action new]\nName=X\nExec=omarchy-launch-webapp \"https://x.test\"\n").is_none());
+        assert!(parse_webapp_desktop("[Desktop Entry]\nName=X\nExec=omarchy-launch-webapp \"https://\"\n").is_none());
+    }
+
+    #[test]
+    fn pacman_splits_official_and_foreign_packages() {
+        let aur = parse_pacman_as("spotify 1:1.2.84-1\nyay 12.5.7-1\n", "aur");
+        assert_eq!(aur.len(), 2);
+        assert!(aur.iter().all(|a| a.source == "aur" && a.manual));
+        assert_eq!(aur[0].version, "1:1.2.84-1");
+        assert!(manager("aur").is_some());
+    }
+
+    #[test]
+    fn parsers_survive_garbage() {
+        // Package-manager output and app inventories come from other programs and from archive files, so every
+        // parser must cope with anything: no panic, no hang.
+        let alphabet: Vec<&str> = vec![
+            "a", "Z", "0", " ", "  ", "\t", "\n", "\r\n", "-", "_", ".", "/", ":", "=", "|", ",", "\"", "'", "{", "}", "[", "]",
+            "é", "日本", "\u{1F600}", "\0", "\\", "%", "$", "`", "Name", "Version", "installed", "[installed]", "Id", "---", "null", "true",
+        ];
+        let mut seed = 0x9E3779B97F4A7C15u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for round in 0..3000 {
+            let len = (next() % 200) as usize;
+            let mut text = String::new();
+            for _ in 0..len {
+                text.push_str(alphabet[(next() % alphabet.len() as u64) as usize]);
+            }
+            if round % 500 == 0 {
+                text = text.repeat(200); // long inputs too
+            }
+            let _ = parse_os_release(&text);
+            let _ = parse_tsv(&text, "x", true);
+            let _ = parse_names(&text, "x");
+            let _ = parse_pacman(&text);
+            let _ = parse_apk_list(&text);
+            let _ = parse_apk_world(&text);
+            let _ = parse_xbps(&text);
+            let _ = parse_portage_world(&text);
+            let _ = parse_nix_env(&text);
+            let _ = parse_flatpak(&text);
+            let _ = parse_snap(&text);
+            let _ = parse_scoop_json(&text);
+            let _ = parse_choco(&text);
+            let _ = parse_winget_export(&text);
+            let _ = parse_webapp_desktop(&format!("[Desktop Entry]\nName={text}\nExec=omarchy-launch-webapp {text}\n"));
+            let _ = parse_pacman_as(&text, "aur");
+            let _ = serde_json::from_str::<Inventory>(&text);
+        }
     }
 }

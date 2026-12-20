@@ -1,8 +1,8 @@
 #!/bin/sh
 # Install a Carryall .deb or .rpm on this machine, check it, use it, remove it.
 #
-#   sh tests/linux/package-install-test.sh /path/to/carryall_0.1.0_amd64.deb
-#   sh tests/linux/package-install-test.sh /path/to/carryall-0.1.0-1.el9.x86_64.rpm
+#   sh tests/linux/package-install-test.sh /path/to/carryall_0.1.1_amd64.deb
+#   sh tests/linux/package-install-test.sh /path/to/carryall-0.1.1-1.el9.x86_64.rpm
 #
 # Needs root. It installs and removes a package, so run it only in a disposable machine.
 # Recommended packages (desktop portal, GL libraries) are NOT installed, so this tests the
@@ -22,7 +22,8 @@ echo "=== $PRETTY_NAME: $(basename "$PKG") ==="
 case "$PKG" in
   *.deb) KIND=deb ;;
   *.rpm) KIND=rpm ;;
-  *) echo "not a .deb or .rpm"; exit 2 ;;
+  *.pkg.tar.zst) KIND=pacman ;;
+  *) echo "not a .deb, .rpm or .pkg.tar.zst"; exit 2 ;;
 esac
 
 # ---- install
@@ -30,6 +31,10 @@ if [ "$KIND" = deb ]; then
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -qq >/dev/null 2>&1
   check "install .deb (without recommended packages)" apt-get install -y --no-install-recommends "$PKG"
+elif [ "$KIND" = pacman ]; then
+  # A throwaway machine: refresh the package database so dependencies resolve (never do this on a machine you use).
+  pacman -Sy --noconfirm >/dev/null 2>&1
+  check "install .pkg.tar.zst with pacman" pacman -U --noconfirm "$PKG"
 elif command -v dnf >/dev/null 2>&1; then
   check "install .rpm with dnf (without weak dependencies)" dnf install -y --setopt=install_weak_deps=False "$PKG"
 elif command -v zypper >/dev/null 2>&1; then
@@ -41,7 +46,7 @@ fi
 
 # ---- what was installed
 command -v carryall >/dev/null 2>&1 && ok "carryall is on the PATH" || bad "carryall is not on the PATH"
-[ "$(carryall --version 2>&1)" = "carryall 0.1.0" ] && ok "carryall --version" || bad "carryall --version printed: $(carryall --version 2>&1 | head -n 1)"
+[ "$(carryall --version 2>&1)" = "carryall $(basename "$PKG" | sed -n "s/^carryall[_-]\([0-9][0-9.]*\)[_-].*/\1/p")" ] && ok "carryall --version" || bad "carryall --version printed: $(carryall --version 2>&1 | head -n 1)"
 for f in /usr/share/applications/carryall.desktop /usr/share/icons/hicolor/256x256/apps/carryall.png /usr/share/icons/hicolor/scalable/apps/carryall.svg; do
   [ -f "$f" ] && ok "installed $f" || bad "missing $f"
 done
@@ -50,7 +55,9 @@ if command -v desktop-file-validate >/dev/null 2>&1; then
 else
   echo "NOTE: desktop-file-validate is not installed here, skipped"
 fi
-if [ "$KIND" = deb ]; then
+if [ "$KIND" = pacman ]; then
+  out=$(pacman -Qkk carryall 2>&1); case "$out" in *" 0 altered files"*) ok "pacman -Qkk: installed files match the package" ;; *) bad "pacman -Qkk reported problems: $out" ;; esac
+elif [ "$KIND" = deb ]; then
   out=$(dpkg -V carryall 2>&1); [ -z "$out" ] && ok "dpkg -V: installed files match the package" || { bad "dpkg -V reported changes"; echo "$out" | head; }
 else
   out=$(rpm -V carryall 2>&1); [ -z "$out" ] && ok "rpm -V: installed files match the package" || { bad "rpm -V reported changes"; echo "$out" | head; }
@@ -74,6 +81,8 @@ unset CARRYALL_PASSWORD
 # ---- remove
 if [ "$KIND" = deb ]; then
   check "remove the .deb" apt-get remove -y carryall
+elif [ "$KIND" = pacman ]; then
+  check "remove the package" pacman -R --noconfirm carryall
 elif command -v dnf >/dev/null 2>&1; then
   check "remove the .rpm" dnf remove -y carryall
 else

@@ -1,6 +1,6 @@
 [package]
 name = "carryall"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Carry your files and your app list between Windows and Linux: backup, restore, optional encryption, and optional help reinstalling apps"
 license = "MIT"
@@ -21,6 +21,7 @@ clap = { version = "4.6.10", features = ["derive"] }
 dirs = "7.0.0"
 eframe = { version = "0.38.1", optional = true }
 getrandom = "0.4.4"
+zeroize = "1"
 hex = "0.4.3"
 hostname = "0.4.2"
 image = { version = "0.25.10", default-features = false, features = ["png"], optional = true }
@@ -40,3 +41,9 @@ codegen-units = 1
 
 [target."cfg(windows)".dependencies]
 winreg = "0.56.0"
+
+# Key derivation is deliberately slow; keep it fast enough to test in a debug build.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3

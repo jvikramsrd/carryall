@@ -32,7 +32,7 @@ Architecture: amd64
 Installed-Size: $SIZE
 Maintainer: $MAINTAINER
 Depends: libc6 (>= 2.34)
-Recommends: xdg-desktop-portal, libdbus-1-3, libxkbcommon0, libwayland-client0 | libx11-6, libegl1 | libgl1
+Recommends: xdg-desktop-portal, libdbus-1-3, libxkbcommon0, libwayland-client0, libwayland-egl1, libwayland-cursor0, libegl1 | libgl1, libx11-6, libxkbcommon-x11-0, libxcursor1, libxi6, libxrandr2
 Suggests: zenity
 Homepage: https://github.com/jvikramsrd/carryall
 Description: Carry your files and app list between Windows and Linux

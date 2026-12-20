@@ -4,7 +4,7 @@
 
 use super::{App, Kind, Page, Running};
 use crate::apps::{InstalledApp, Inventory};
-use crate::core::{BackupRecord, Header, LabelInfo, Msg, Progress, now_unix};
+use crate::core::{BackupRecord, Header, LabelInfo, Msg, ParentRef, ParentStatus, Progress, now_unix};
 use crate::settings::{SavedSource, ThemePref};
 use eframe::egui::{self, Context};
 use std::path::PathBuf;
@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::time::{Duration, Instant};
 
-const STAGES: [&str; 9] = ["01-home", "02-backup", "03-progress", "04-restore", "05-apps", "06-apps-install", "07-history", "08-settings", "09-home-dark"];
+const STAGES: [&str; 10] = ["01-home", "02-backup", "03-progress", "04-restore", "05-apps", "06-apps-install", "07-history", "08-settings", "09-home-dark", "10-restore-incremental"];
 
 pub struct Demo {
     dir: PathBuf,
@@ -40,8 +40,17 @@ impl App {
         self.result = None;
         self.running = None;
         // Pages with more to show get a taller window so nothing important is below the fold.
-        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(1100.0, match stage { 3 => 1320.0, 4 | 5 => 980.0, _ => 740.0 })));
-        self.settings.theme = if stage == 8 { ThemePref::Dark } else { ThemePref::Light };
+        let mut size = egui::vec2(1100.0, match stage { 3 => 1320.0, 4 | 5 => 980.0, 7 => 1500.0, 9 => 1100.0, _ => 740.0 });
+        // CARRYALL_SCREENSHOT_SIZE=640x800 renders every screen at another size, to check narrow (tiled) windows.
+        if let Some((w, h)) = std::env::var("CARRYALL_SCREENSHOT_SIZE").ok().and_then(|v| v.split_once('x').map(|(w, h)| (w.to_string(), h.to_string()))) {
+            if let (Ok(w), Ok(h)) = (w.trim().parse::<f32>(), h.trim().parse::<f32>()) {
+                size = egui::vec2(w.clamp(300.0, 4000.0), h.clamp(300.0, 4000.0));
+            }
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+        // CARRYALL_SCREENSHOT_THEME=dark renders every screen in the dark theme (to check it); by default only one is.
+        let all_dark = std::env::var("CARRYALL_SCREENSHOT_THEME").is_ok_and(|v| v.eq_ignore_ascii_case("dark"));
+        self.settings.theme = if stage == 8 || all_dark { ThemePref::Dark } else { ThemePref::Light };
         let rec = |days: u64, files: u64, bytes: u64, enc: bool, verify: Option<bool>, labels: &[&str]| BackupRecord {
             path: home.join("Backups").join(format!("backup-laptop-{}.tar.zst{}", 20261220 - days, if enc { ".enc" } else { "" })),
             created_unix: now - days * 86400 - 5400,
@@ -52,21 +61,28 @@ impl App {
             labels: labels.iter().map(|s| s.to_string()).collect(),
             last_verified_unix: verify.map(|_| now),
             verify_ok: verify,
+            incremental: false,
+        };
+        let newest_incremental = |mut r: BackupRecord| {
+            r.incremental = true;
+            r.archive_bytes = r.bytes / 40;
+            r
         };
         let docs = ["Documents", "Pictures", "Music", "Videos", "Desktop", "Downloads"];
         self.settings.history = vec![
-            rec(0, 4_321, 3_650_000_000, true, Some(true), &docs[..4]),
+            newest_incremental(rec(0, 4_321, 3_650_000_000, true, Some(true), &docs[..4])),
             rec(6, 4_198, 3_540_000_000, true, Some(true), &docs[..4]),
             rec(21, 3_902, 3_210_000_000, false, None, &docs[..3]),
         ];
         self.settings.out_dir = Some(home.join("Backups"));
         self.settings.sources = [("Documents", 1_284u64, 1_240_000_000u64), ("Pictures", 2_410, 1_980_000_000), ("Music", 312, 410_000_000), ("Videos", 41, 20_000_000)]
             .iter()
-            .map(|(n, _, _)| SavedSource { label: n.to_string(), path: home.join(n), on: true, custom: false })
+            .map(|(n, _, _)| SavedSource { label: n.to_string(), path: home.join(n), on: true, custom: false, excludes: Vec::new() })
             .collect();
         for (n, f, b) in [("Documents", 1_284u64, 1_240_000_000u64), ("Pictures", 2_410, 1_980_000_000), ("Music", 312, 410_000_000), ("Videos", 41, 20_000_000)] {
             self.backup.demo_set(home.join(n), f, b);
         }
+        self.backup.demo_app_settings(&home);
         match stage {
             0 | 8 => self.go(ctx, Page::Home),
             1 => {
@@ -103,14 +119,14 @@ impl App {
                     .iter()
                     .map(|(n, f, b)| LabelInfo { name: n.to_string(), files: *f, bytes: *b })
                     .collect();
-                let header = Header { version: 2, created_unix: now - 5400, source_os: if cfg!(windows) { "linux".into() } else { "windows".into() }, hostname: "work-laptop".into(), user: "alex".into(), files: 4_047, bytes: 3_650_000_000, labels, has_apps: true };
+                let header = Header { version: 2, created_unix: now - 5400, source_os: if cfg!(windows) { "linux".into() } else { "windows".into() }, hostname: "work-laptop".into(), user: "alex".into(), files: 4_047, bytes: 3_650_000_000, labels, has_apps: true, ..Default::default() };
                 self.restore.demo_load(PathBuf::from(&home).join("Backups").join("backup-work-laptop-20261220.tar.zst.enc"), header);
                 self.go(ctx, Page::Restore);
             }
             4 | 5 => {
                 let names = [
                     "Mozilla Firefox (x64 en-US)", "Microsoft 365 - en-us", "VLC media player", "Notepad++ (64-bit x64)", "7-Zip 24.08 (x64)", "Discord", "Steam", "Visual Studio Code", "Git", "Python 3.12.4 (64-bit)", "WinRAR 7.01 (64-bit)", "Adobe Photoshop 2024", "Spotify", "OBS Studio",
-                    "Mozilla Thunderbird", "qBittorrent", "Microsoft Edge", "Zoom Workplace", "Slack", "Telegram Desktop", "Blender 4.2", "Docker Desktop",
+                    "Mozilla Thunderbird", "qBittorrent", "Microsoft Edge", "Zoom Workplace", "Slack", "Telegram Desktop", "Blender 4.2", "Docker Desktop", "Contoso Inventory Tool", "Acme Notes Pro",
                 ];
                 let inv = Inventory { os: "windows".into(), distro: "Windows 11".into(), hostname: "DESKTOP-LAPTOP".into(), created_unix: now, apps: names.iter().map(|n| app(n)).collect(), ..Default::default() };
                 // Stage 4: the list on its own (install is optional and closed). Stage 5: the optional install plan, opened.
@@ -119,7 +135,19 @@ impl App {
                 self.go(ctx, Page::Apps);
             }
             6 => self.go(ctx, Page::History),
-            _ => self.go(ctx, Page::Settings),
+            9 => {
+                let labels: Vec<LabelInfo> = [("Documents", 1_284u64, 1_240_000_000u64), ("Pictures", 2_410, 1_980_000_000)].iter().map(|(n, f, b)| LabelInfo { name: n.to_string(), files: *f, bytes: *b }).collect();
+                let parent = |i: u64, name: &str| ParentRef { id: format!("{i:032x}"), name: name.into(), created_unix: now - i * 86400 };
+                let parents = vec![parent(2, "backup-laptop-20261218.tar.zst.enc"), parent(1, "backup-laptop-20261219.tar.zst.enc")];
+                let header = Header { version: 3, created_unix: now - 5400, source_os: if cfg!(windows) { "windows".into() } else { "linux".into() }, hostname: "laptop".into(), user: "alex".into(), files: 3_694, bytes: 3_220_000_000, labels, has_apps: true, stored_files: 37, stored_bytes: 18_400_000, depth: 2, parents: parents.clone(), ..Default::default() };
+                self.restore.demo_load(PathBuf::from(&home).join("Backups").join("backup-laptop-20261220.tar.zst.enc"), header);
+                self.restore.pick.chain = Some(Ok(parents.into_iter().map(|p| ParentStatus { found: Some(home.join("Backups").join(&p.name)), parent: p }).collect()));
+                self.go(ctx, Page::Restore);
+            }
+            _ => {
+                self.settings_state.demo_open_schedule();
+                self.go(ctx, Page::Settings)
+            }
         }
         self.page_since = -10.0; // skip the fade-in
     }
@@ -199,7 +227,7 @@ impl App {
                     let data: Vec<u8> = (0..(i * 7919 + 100)).map(|n| (n.wrapping_mul(31) ^ i) as u8).collect();
                     std::fs::write(docs.join(if i % 2 == 0 { format!("f{i}.bin") } else { format!("nested/f{i}.bin") }), data).unwrap_or_else(|e| fail(&e.to_string()));
                 }
-                self.settings.sources = vec![SavedSource { label: "Docs".into(), path: docs, on: true, custom: true }];
+                self.settings.sources = vec![SavedSource { label: "Docs".into(), path: docs, on: true, custom: true, excludes: Vec::new() }];
                 self.settings.out_dir = Some(out);
                 self.settings.include_apps = true;
                 self.backup.set_sample_password(SELFTEST_PW);
@@ -221,7 +249,7 @@ impl App {
                     fail("app list missing from archive");
                 }
                 t.step = 2;
-                self.start_verify(ctx, rec.path, Some(SELFTEST_PW.into()));
+                self.start_verify(ctx, rec.path, Some(SELFTEST_PW.into()), Vec::new());
             }
             2 => {
                 match &self.result {
@@ -240,6 +268,7 @@ impl App {
                     labels: None,
                     conflict: crate::core::Conflict::Overwrite,
                     save_app_list: true,
+                    bases: vec![],
                 };
                 t.step = 3;
                 self.spawn(ctx, Kind::Restore, "Restoring your files", None, move |job| crate::core::restore(&opts, job));

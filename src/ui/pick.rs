@@ -19,6 +19,11 @@ pub struct ArchivePick {
     pub header: Option<Header>,
     pub error: Option<String>,
     rx: Option<Receiver<Result<Header, String>>>,
+    /// Extra places to look for the earlier backups an incremental backup builds on.
+    pub bases: Vec<PathBuf>,
+    /// Whether each earlier backup was found (only for incremental backups).
+    pub chain: Option<Result<Vec<core::ParentStatus>, String>>,
+    chain_rx: Option<Receiver<Result<Vec<core::ParentStatus>, String>>>,
 }
 
 impl ArchivePick {
@@ -71,6 +76,26 @@ impl ArchivePick {
         self.rx.is_some()
     }
 
+    /// An incremental backup whose earlier backups are not all in hand yet: restoring or verifying it would fail.
+    pub fn chain_blocking(&self) -> bool {
+        let needs = self.header.as_ref().is_some_and(|h| !h.parents.is_empty());
+        needs && !matches!(&self.chain, Some(Ok(v)) if v.iter().all(|s| s.found.is_some()))
+    }
+
+    fn start_chain(&mut self, ctx: &Context) {
+        let (Some(h), Some(path)) = (&self.header, &self.path) else { return };
+        let (path, parents, extra, pw) = (path.clone(), h.parents.clone(), self.bases.clone(), self.password());
+        let (tx, rx) = channel();
+        self.chain_rx = Some(rx);
+        self.chain = None;
+        let c = ctx.clone();
+        std::thread::spawn(move || {
+            let r = core::find_parents(&path, &parents, &extra, pw.as_deref()).map_err(|e| format!("{e:#}"));
+            let _ = tx.send(r);
+            c.request_repaint();
+        });
+    }
+
     pub fn password(&self) -> Option<String> {
         (self.encrypted && !self.pw.is_empty()).then(|| self.pw.clone())
     }
@@ -79,6 +104,22 @@ impl ArchivePick {
     pub fn ui(&mut self, ui: &mut Ui, ctx: &Context, title: &str, hint: &str) -> bool {
         let p = theme::pal(ui);
         let mut picked = false;
+        if let Some(rx) = &self.chain_rx {
+            match rx.try_recv() {
+                Ok(r) => {
+                    self.chain = Some(r);
+                    self.chain_rx = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(_) => {
+                    self.chain = Some(Err("Could not look for the earlier backups.".into()));
+                    self.chain_rx = None;
+                }
+            }
+        }
+        if self.chain.is_none() && self.chain_rx.is_none() && self.header.as_ref().is_some_and(|h| !h.parents.is_empty()) {
+            self.start_chain(ctx);
+        }
         widgets::card(ui, |ui| {
             widgets::card_title(ui, title, Some(hint));
             ui.horizontal(|ui| {
@@ -134,6 +175,48 @@ impl ArchivePick {
                     }
                 });
                 ui.label(RichText::new(format!("{} files · {} · from {} ({}) on {}", core::fmt_int(h.files), core::human(h.bytes), h.hostname, h.user, util::date(h.created_unix))).color(p.muted));
+            }
+            let inc = self.header.as_ref().filter(|h| !h.parents.is_empty()).map(|h| (h.parents.len(), h.stored_files, h.stored_bytes));
+            if let Some((n, stored_files, stored_bytes)) = inc {
+                ui.add_space(6.0);
+                widgets::divider(ui);
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    widgets::badge(ui, "Incremental", Tone::Accent);
+                    ui.label(RichText::new(format!("This file holds only {} new or changed files ({}). The rest is in {n} earlier backup{}, which must be kept with it.", core::fmt_int(stored_files), core::human(stored_bytes), if n == 1 { "" } else { "s" })).size(12.5).color(p.muted));
+                });
+                match self.chain.clone() {
+                    None => {
+                        ui.horizontal(|ui| {
+                            widgets::spinner(ui);
+                            ui.label(RichText::new("Looking for the earlier backups…").color(p.muted));
+                        });
+                    }
+                    Some(Err(e)) => {
+                        widgets::banner(ui, Tone::Err, Icon::Alert, "Can't check the earlier backups", &e, |_| {});
+                    }
+                    Some(Ok(list)) => {
+                        for s in &list {
+                            ui.horizontal(|ui| {
+                                match &s.found {
+                                    Some(_) => widgets::badge_i(ui, Icon::Check, "Found", Tone::Ok),
+                                    None => widgets::badge_i(ui, Icon::Alert, "Missing", Tone::Warn),
+                                };
+                                ui.label(RichText::new(format!("{} · made {}", s.parent.name, util::date(s.parent.created_unix))).size(12.5).color(p.text));
+                            });
+                        }
+                        if list.iter().any(|s| s.found.is_none()) {
+                            ui.add_space(2.0);
+                            ui.label(RichText::new("Put the missing files in the same folder as this one, or tell Carryall where they are.").size(12.5).color(p.warn));
+                            if widgets::button_i(ui, "Look in another folder…", Btn::Secondary, true, Some(Icon::Folder)).clicked() {
+                                if let Some(f) = rfd::FileDialog::new().pick_folder() {
+                                    self.bases.push(f);
+                                    self.chain = None;
+                                }
+                            }
+                        }
+                    }
+                }
             }
         });
         picked

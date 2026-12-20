@@ -8,6 +8,7 @@ use super::widgets::{self, Btn, Tone};
 use super::{App, util};
 use crate::apps::{self, Inventory};
 use crate::core;
+use crate::catalog;
 use crate::plan::{self, Choice, Kind as PKind, PlanItem, ScriptOpts, Shell, Target};
 use eframe::egui::{self, Align, Context, Layout, RichText, Ui};
 use std::path::PathBuf;
@@ -46,6 +47,8 @@ pub struct State {
     target_key: String,
     pub items: Vec<PlanItem>,
     check: Option<(Receiver<(Vec<PlanItem>, usize)>, Arc<Mutex<String>>)>,
+    /// When availability was last checked against the repositories (Unix time).
+    checked_at: Option<u64>,
     note: Option<String>,
     dry_run: bool,
     show_script: bool,
@@ -146,6 +149,7 @@ impl State {
         let local = if self.key() == "local" { self.local.as_ref().or(if self.src == Src::ThisPc { Some(inv) } else { None }) } else { None };
         self.items = plan::build_plan(inv, &target, local);
         self.note = None;
+        self.checked_at = None;
     }
 
     pub fn load_file(&mut self, ctx: &Context, path: PathBuf) {
@@ -262,9 +266,16 @@ impl State {
                 format!("Checked {n} package names against the repositories on this computer.")
             });
             self.items = items;
+            if n > 0 {
+                self.checked_at = Some(core::now_unix());
+            }
             changed = true;
         }
         changed
+    }
+
+    fn script_opts(&self) -> ScriptOpts {
+        ScriptOpts { dry_run: self.dry_run, refresh: true, checked_unix: self.checked_at }
     }
 
     /// Fill the page with sample data (screenshot mode).
@@ -278,11 +289,15 @@ impl State {
     }
 
     pub fn demo_mark_available(&mut self) {
+        let mut guesses = 0;
         for it in &mut self.items {
             for c in &mut it.choices {
-                c.available = Some(true);
+                // in the sample, the first same-name guess exists and the second does not
+                c.available = Some(if c.guess { guesses += 1; guesses == 1 } else { true });
             }
         }
+        self.checked_at = Some(core::now_unix() - 180);
+        self.show_unknown = true;
     }
 }
 
@@ -307,6 +322,12 @@ fn plan_row(ui: &mut Ui, p: &Pal, it: &mut PlanItem, n: usize) {
                 if it.kind == PKind::Alternative {
                     widgets::badge(ui, "Alternative", Tone::Accent);
                 }
+                if it.chosen().is_some_and(|c| c.guess) {
+                    widgets::badge(ui, "Same-name guess", Tone::Warn).on_hover_text("A package with this app's name. It may be a different program: check before you tick it.");
+                }
+                if let Some(l) = &it.licence {
+                    widgets::badge(ui, "Sign-in", Tone::Warn).on_hover_text(format!("Licence or sign-in: {l}"));
+                }
                 if it.already_installed {
                     widgets::badge_i(ui, Icon::Check, "Already here", Tone::Neutral);
                 }
@@ -315,10 +336,16 @@ fn plan_row(ui: &mut Ui, p: &Pal, it: &mut PlanItem, n: usize) {
                 (PKind::Same, _) => format!("Installed as {}", util::truncate_end(&it.installed_as.join(" · "), 70)),
                 (PKind::Alternative, Some(c)) => format!("Not available for this system. Suggested instead: {}", c.entry_name),
                 (PKind::Unavailable, _) => it.note.clone().unwrap_or_else(|| "No equivalent for this system yet.".into()),
+                (PKind::Unknown, Some(_)) => "Not in the catalog. A same-name package may be another program.".to_string(),
                 _ => String::new(),
             };
             if !sub.is_empty() {
-                ui.label(RichText::new(sub).size(12.0).color(p.muted));
+                // keep the line clear of the badge and menu on the right; the full text is on hover
+                let short = util::truncate_end(&sub, 60);
+                let r = ui.label(RichText::new(&short).size(12.0).color(p.muted));
+                if short != sub {
+                    r.on_hover_text(sub);
+                }
             }
         });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -363,6 +390,12 @@ impl App {
         widgets::page_header(ui, "Apps", "The apps from your old computer, in one place. Installing them somewhere else is optional.");
         let mut act: Option<Act> = None;
         let mut toasts: Vec<(Tone, String)> = Vec::new();
+        let cat_warn = catalog::user_warnings();
+        if !cat_warn.is_empty() {
+            let shown = cat_warn.iter().take(3).cloned().collect::<Vec<_>>().join("\n");
+            let more = cat_warn.len().saturating_sub(3);
+            widgets::banner(ui, Tone::Warn, Icon::Alert, "Some entries in your own catalog file were skipped", &format!("{shown}{}", if more > 0 { format!("\n…and {more} more") } else { String::new() }), |_| {});
+        }
 
         // ---- source
         let compact = self.apps.inv.is_some() && !self.apps.change_source;
@@ -507,6 +540,10 @@ impl App {
                                 if !l.version.is_empty() {
                                     ui.label(RichText::new(util::truncate_end(&l.version, 18)).size(12.0).color(p.faint));
                                 }
+                                if l.licence.is_some() || l.settings.is_some() {
+                                    let tip = [l.licence.as_ref().map(|n| format!("Licence or sign-in: {n}")), l.settings.as_ref().map(|s| format!("Settings are kept in {s}. Add that folder to a backup to keep them."))].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
+                                    widgets::badge(ui, if l.licence.is_some() { "Sign-in or licence" } else { "Settings" }, if l.licence.is_some() { Tone::Warn } else { Tone::Neutral }).on_hover_text(tip);
+                                }
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     ui.label(RichText::new(&l.source).size(12.0).color(p.faint));
                                 });
@@ -635,11 +672,35 @@ impl App {
                         }
                     });
                 });
-                ui.label(RichText::new("These aren't in Carryall's catalog. Install them by hand, or search for them in your package manager.").size(12.5).color(p.muted));
+                ui.label(RichText::new("These aren't in Carryall's catalog. Where a package with the same name might exist it is offered below, unticked: it could be a different program, so use Check availability and read the script. The rest you install by hand.").size(12.5).color(p.muted));
                 if self.apps.show_unknown {
                     ui.add_space(4.0);
-                    let names: Vec<&str> = self.apps.items.iter().filter(|i| i.kind == PKind::Unknown).map(|i| i.name.as_str()).collect();
-                    ui.label(RichText::new(util::truncate_end(&names.join("  ·  "), 4000)).size(12.0).color(p.faint));
+                    let mut shown = 0usize;
+                    let mut more = 0usize;
+                    let mut plain: Vec<String> = Vec::new();
+                    egui::ScrollArea::vertical().id_salt("unknown_guesses").max_height(340.0).auto_shrink([false, true]).show(ui, |ui| {
+                        for it in self.apps.items.iter_mut().filter(|i| i.kind == PKind::Unknown) {
+                            if it.choices.is_empty() {
+                                plain.push(it.name.clone());
+                            } else if shown < 80 {
+                                if shown > 0 {
+                                    widgets::divider(ui);
+                                }
+                                shown += 1;
+                                plan_row(ui, p, it, 10_000 + shown);
+                            } else {
+                                more += 1;
+                                plain.push(it.name.clone());
+                            }
+                        }
+                    });
+                    if more > 0 {
+                        ui.label(RichText::new(format!("{more} more have a possible same-name package too; they are listed below with the others.")).size(12.0).color(p.faint));
+                    }
+                    if !plain.is_empty() {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(util::truncate_end(&plain.join("  ·  "), 4000)).size(12.0).color(p.faint));
+                    }
                 }
             });
         }
@@ -649,6 +710,16 @@ impl App {
         widgets::card(ui, |ui| {
             widgets::card_title(ui, "Install", Some("Carryall writes a script you can read before running it. It never installs anything by itself."));
             widgets::switch_row(ui, "Test run", "The script only simulates installing, to check that everything can be found.", &mut self.apps.dry_run);
+            let pv = plan::privileges(&self.apps.items);
+            if !pv.is_empty() {
+                ui.add_space(4.0);
+                ui.label(RichText::new("What the script will run").font(theme::font_sb(13.0)).color(p.text));
+                for v in &pv {
+                    let name = crate::apps::manager(&v.manager).map(|d| d.name).unwrap_or(&v.manager);
+                    ui.label(RichText::new(format!("{} package{} with {}: {}", v.count, if v.count == 1 { "" } else { "s" }, name, v.how)).size(12.5).color(if v.admin { p.warn } else { p.muted }));
+                }
+                ui.label(RichText::new("These are your own package managers, run with your rights. Read the script first.").size(12.0).color(p.faint));
+            }
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
                 let checking = self.apps.check.is_some();
@@ -658,6 +729,17 @@ impl App {
                     ui.label(RichText::new(st).color(p.muted));
                 } else if widgets::button_i(ui, "Check availability", Btn::Secondary, true, Some(Icon::ShieldCheck)).clicked() {
                     act = Some(Act::Check);
+                }
+                if !checking {
+                    match self.apps.checked_at {
+                        None => {
+                            ui.label(RichText::new("Not checked yet: packages come and go.").size(12.5).color(p.warn));
+                        }
+                        Some(t) => {
+                            let old = core::now_unix().saturating_sub(t) > 3600;
+                            ui.label(RichText::new(format!("Checked {}{}", util::ago(t), if old { ". Things may have changed: check again before you install." } else { "." })).size(12.5).color(if old { p.warn } else { p.muted }));
+                        }
+                    }
                 }
                 if widgets::button_i(ui, "Copy script", Btn::Secondary, selected > 0, Some(Icon::Archive)).clicked() {
                     act = Some(Act::CopyScript);
@@ -683,7 +765,7 @@ impl App {
                     self.apps.show_script = !self.apps.show_script;
                 }
                 if self.apps.show_script {
-                    let text = plan::script(&self.apps.items, t, &ScriptOpts { dry_run: self.apps.dry_run, refresh: true });
+                    let text = plan::script(&self.apps.items, t, &self.apps.script_opts());
                     egui::Frame::new().fill(p.input).corner_radius(egui::CornerRadius::same(8)).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         egui::ScrollArea::both().max_height(260.0).auto_shrink([false, true]).show(ui, |ui| {
@@ -696,7 +778,7 @@ impl App {
 
         // ---- act on button presses
         if let (Some(a), Some(t)) = (&act, &target) {
-            let script = || plan::script(&self.apps.items, t, &ScriptOpts { dry_run: self.apps.dry_run, refresh: true });
+            let script = || plan::script(&self.apps.items, t, &self.apps.script_opts());
             match a {
                 Act::CopyScript => {
                     ctx.copy_text(script());
@@ -781,7 +863,7 @@ impl App {
             }
             Some(Act::Select(on)) => {
                 for it in &mut self.apps.items {
-                    it.include = on && it.selected.is_some() && !it.already_installed;
+                    it.include = on && it.selected.is_some() && !it.already_installed && it.kind != PKind::Unknown;
                 }
             }
             Some(Act::Check) => {
