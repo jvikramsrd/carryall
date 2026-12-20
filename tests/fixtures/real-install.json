@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "created_unix": 0,
+  "os": "linux",
+  "distro": "fixture",
+  "distro_id": "fixture",
+  "hostname": "fixture",
+  "wsl": false,
+  "managers": ["apt"],
+  "apps": [
+    {"name": "wget", "id": "wget", "version": "1", "source": "apt", "manual": true},
+    {"name": "7zip", "id": "7zip", "version": "1", "source": "apt", "manual": true}
+  ]
+}

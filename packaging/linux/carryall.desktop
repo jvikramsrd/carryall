@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Carryall
+GenericName=Backup
+Comment=Back up your files and app list, and move between Windows and Linux
+Exec=carryall
+Icon=carryall
+Terminal=false
+Categories=Utility;Archiving;
+Keywords=backup;restore;archive;encrypt;migrate;apps;packages;windows;linux;

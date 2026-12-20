@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "created_unix": 0,
+  "os": "linux",
+  "distro": "Ubuntu 24.04",
+  "distro_id": "ubuntu",
+  "hostname": "fixture-linux",
+  "wsl": false,
+  "managers": ["apt", "flatpak"],
+  "apps": [
+    {"name": "firefox", "id": "firefox", "version": "1", "source": "apt", "manual": true},
+    {"name": "libreoffice", "id": "libreoffice", "version": "1", "source": "apt", "manual": true},
+    {"name": "gimp", "id": "gimp", "version": "1", "source": "apt", "manual": true},
+    {"name": "evolution", "id": "evolution", "version": "1", "source": "apt", "manual": true},
+    {"name": "kate", "id": "kate", "version": "1", "source": "apt", "manual": true},
+    {"name": "evince", "id": "evince", "version": "1", "source": "apt", "manual": true},
+    {"name": "gitg", "id": "gitg", "version": "1", "source": "apt", "manual": true},
+    {"name": "vlc", "id": "vlc", "version": "1", "source": "apt", "manual": true},
+    {"name": "git", "id": "git", "version": "1", "source": "apt", "manual": true},
+    {"name": "Steam", "id": "com.valvesoftware.Steam", "version": "1", "source": "flatpak", "manual": true},
+    {"name": "obsidian", "id": "obsidian", "version": "1", "source": "snap", "manual": true}
+  ]
+}
