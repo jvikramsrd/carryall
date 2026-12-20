@@ -65,6 +65,22 @@ jobs:
           name: carryall-cli-musl
           path: target/x86_64-unknown-linux-musl/release/carryall
 
+  # Incremental backups, automatic backups (systemd units, a real crontab) and "each file is read once", on the static build.
+  behaviour:
+    needs: static-cli
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: carryall-cli-musl
+          path: bin
+      - run: sudo apt-get update && sudo apt-get install -y strace cron
+      - name: Incremental and automatic backups
+        run: chmod +x bin/carryall && sh tests/linux/incremental-test.sh "$PWD/bin/carryall"
+      - name: Each file is read once
+        run: sh tests/linux/read-once-test.sh "$PWD/bin/carryall"
+
   # Runs tests/linux/distro-test.sh in a throwaway container per distribution: native package
   # managers (apt, dnf, pacman, zypper, apk), the catalog against each distro's real repositories,
   # generated install scripts, and backup/verify/restore.
