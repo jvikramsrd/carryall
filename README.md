@@ -427,8 +427,13 @@ code in this repository (version 0.1.1).
   10 succeeded), and `schedule add --print` prints the exact `schtasks` command it would run.
 - *Security*: an archive with an entry named `../.bashrc-test` is refused and nothing is written outside the destination;
   `cargo audit` reports no known vulnerabilities (see [SECURITY.md](SECURITY.md)).
-- *CI*: the GitHub Actions workflow has run on this repository. Its openSUSE Tumbleweed job failed once, in a step that
-  passes in WSL (the workflow has changed since and has not been re-checked there).
+- *CI*: the GitHub Actions workflow runs on every push (build and tests on Windows and Linux, the static build, the
+  incremental and read-once tests, and the distribution test in a container per distribution; Alpine is allowed to
+  fail). Its openSUSE Tumbleweed job failed in two runs for a reason that is in the container image, not in Carryall:
+  the image's `busybox-gawk` conflicts with the real `gawk` that Firefox and Kate need, so zypper refused those
+  installs (Carryall listed them as failed and printed zypper's message, as it should). The test now swaps in `gawk`
+  first. That was reproduced and checked in a WSL openSUSE set up the same way (34 passed with the conflict, 36 of 36
+  after the swap).
 
 ### What has **not** been run
 
