@@ -34,38 +34,48 @@ anything by itself.**
 
 ## Install
 
-### Windows
+Download from the [latest release](https://github.com/jvikramsrd/carryall/releases/latest), and check the file against
+`SHA256SUMS`:
 
-Build from source (needs the [Rust toolchain](https://rustup.rs) and the Visual Studio Build Tools "Desktop
-development with C++" workload):
+| System | File | Notes |
+|---|---|---|
+| Windows 10/11 (64-bit) | `carryall-<version>-windows-x86_64.exe` | A single portable program, nothing to install. It is not code-signed, so Windows SmartScreen may warn the first time: choose *More info*, then *Run anyway* |
+| Debian, Ubuntu and relatives | `carryall_<version>_amd64.deb` | `sudo apt install ./carryall_<version>_amd64.deb` |
+| Fedora, RHEL, AlmaLinux, Rocky, openSUSE | `carryall-<version>-1.el9.x86_64.rpm` | `sudo dnf install ./carryall-<version>-1.el9.x86_64.rpm`, or on openSUSE `sudo zypper --no-gpg-checks install ./carryall-<version>-1.el9.x86_64.rpm` (the packages are unsigned) |
 
-```powershell
-git clone <this repo>
-cd carryall
-cargo build --release
-.\target\release\carryall.exe
-```
+The Linux packages contain the same program as the Windows one: the app menu entry opens the GUI, and `carryall --help`
+is the command line. They are built against glibc 2.34, so they run on Debian 12+, Ubuntu 22.04+, RHEL 9+ and Fedora.
+File dialogs use your desktop's `xdg-desktop-portal` (installed on nearly every GNOME and KDE system); without one,
+`zenity` is used if present. These are *recommended* packages, so install them if the Choose buttons do nothing.
 
-CI also publishes `carryall-windows-x86_64.zip` as a build artifact.
+### Build from source
 
-### Linux
+You need the [Rust toolchain](https://rustup.rs). On Windows you also need the Visual Studio Build Tools
+("Desktop development with C++" workload); on Linux a C compiler (`build-essential` or the equivalent) is enough, as
+no GTK, X11 or Wayland development packages are needed.
 
 ```sh
-# Debian/Ubuntu build dependencies for the GUI (the CLI needs none)
-sudo apt install build-essential pkg-config libgtk-3-dev libxkbcommon-dev libwayland-dev \
-  libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
-
-cargo build --release
-./packaging/linux/install.sh     # adds an app-menu entry and icon, no root needed; undo with uninstall.sh
+git clone https://github.com/jvikramsrd/carryall
+cd carryall
+cargo build --release          # target/release/carryall (carryall.exe on Windows)
+./packaging/linux/install.sh   # Linux, optional: app-menu entry and icon without root; undo with uninstall.sh
 ```
 
-The GUI needs a desktop session (X11 or Wayland) and GTK 3 at runtime for the file pickers.
+The GUI needs a desktop session (X11 or Wayland) on Linux.
 
-**CLI only, any distribution** (servers, containers, WSL): a static binary with no dependencies.
+**Command line only, any distribution** (servers, containers, WSL): a static binary with no dependencies.
 
 ```sh
 rustup target add x86_64-unknown-linux-musl
 cargo build --release --no-default-features --target x86_64-unknown-linux-musl
+```
+
+**Build the `.deb` and `.rpm`** from a release binary (build the binary on the oldest distribution you want to
+support, for example AlmaLinux 9, which has glibc 2.34):
+
+```sh
+packaging/deb/build-deb.sh target/release/carryall dist 0.1.0     # needs dpkg-deb
+packaging/rpm/build-rpm.sh target/release/carryall dist 0.1.0     # needs rpmbuild
 ```
 
 ## Moving to another system, step by step
@@ -209,9 +219,10 @@ anything irreplaceable.
 | Linux distributions | In a throwaway machine per distro: package-manager detection, scanning real installed packages, the catalog against that distro's live repositories, dry-run and real installs from generated scripts, backup/verify/restore, wrong password and truncated archive | `tests/linux/run-wsl.ps1` (WSL) or `tests/linux/run-docker.sh` (Docker) |
 | Windows ⇄ Linux | An encrypted archive made on Windows restored on Linux and the reverse, checksums compared (needs the console build of the Windows exe, see [Command line](#command-line)) | `tests/linux/cross-os.ps1` |
 | Linux packaging | `install.sh` and `uninstall.sh` in a throwaway home | `tests/linux/packaging-test.sh` |
+| `.deb` / `.rpm` | Install the package, check its files, use it from the command line (backup, verify, restore, wrong password), verify the package, remove it and check nothing is left | `tests/linux/package-install-test.sh <package>` |
 
 `tests/linux/distro-test.sh` is the one script behind the distribution tests. It installs packages as root, so run it
-only in disposable machines. `tests/fixtures/known-gaps.txt` lists apps a distribution truly doesn't offer, so a new gap fails the test while old ones don't. CI is set up to run it in containers for Debian, Ubuntu, Fedora, AlmaLinux, Arch, openSUSE and Alpine.
+only in disposable machines. `tests/fixtures/known-gaps.txt` lists apps a distribution truly doesn't offer, so a new gap fails the test while old ones don't. A GitHub Actions workflow that runs it in containers (Debian, Ubuntu, Fedora, AlmaLinux, Arch, openSUSE, Alpine) is written but is not part of this repository yet and has never run.
 
 ### What has been run
 
@@ -228,20 +239,29 @@ managers, real network; the instances were reused from earlier runs, not recreat
 | openSUSE Tumbleweed | zypper | 35 / 35 |
 
 Also passing: `tests/linux/cross-os.ps1` on all six (Windows backup restored on Linux and the reverse, every file
-byte-for-byte, names Windows can't store renamed rather than dropped), the 23 unit tests on Windows and on Linux, the GUI self-test (release build), and
-a Windows dry run of the generated PowerShell script against the real winget catalog. `tests/linux/packaging-test.sh`
-(install and uninstall) also passed on all six, but that run was made just before the app-list change and was not
-repeated; the packaging files have not changed since.
+byte-for-byte, names Windows can't store renamed rather than dropped), `tests/linux/packaging-test.sh` on all six
+(install and uninstall), the 23 unit tests on Windows and on Linux, the GUI self-test on the Windows release build, and
+a Windows dry run of the generated PowerShell script against the real winget catalog.
+
+The release packages were installed, used and removed with `tests/linux/package-install-test.sh`: the `.deb` on Debian 13
+and Ubuntu 24.04 (17 / 17 checks each), the `.rpm` on Fedora 44, AlmaLinux 9 and openSUSE Tumbleweed (16 / 16 each).
+That run installs without recommended packages, so it covers the package and the command line, not a desktop session.
+
+The Linux GUI was run for the first time on Ubuntu 24.04 under WSLg: the GUI self-test (backup → verify → restore
+through the GUI code, byte-for-byte comparison) passed in a Wayland session and in an X11 session, and all screens
+render. That is software rendering inside WSL, not a native desktop.
 
 ### What has **not** been run
 
 - **Alpine (apk), Void (xbps), Gentoo (portage), Nix, Snap, Homebrew, Chocolatey and Scoop** have never been run on a
   real system. Their code is covered by parser unit tests and syntax checks of the generated scripts, nothing more.
-  The CI matrix includes Alpine, but it has not run yet and its job is allowed to fail.
+  The unpublished CI workflow includes Alpine, but it has never run.
 - **Real installs through winget and Flatpak.** Dry runs and availability checks were run; installing dozens of large
   apps was not.
-- **The GUI on Linux** (X11 and Wayland). Only the CLI was run on Linux. The GUI builds for Linux in CI, but has not been
-  seen running there.
+- **The GUI on a native Linux desktop** (GNOME, KDE, hardware-accelerated rendering) and the **native file dialogs**
+  (`xdg-desktop-portal`). The GUI has only run under WSLg on Ubuntu 24.04, where the dialogs were not exercised. The
+  packages were not tried on Debian 12 or Ubuntu 22.04 (they should work: the binary needs glibc 2.34 or newer).
+- **The Windows exe on other machines.** It was built and run on one Windows 11 PC, and is not code-signed.
 - ARM and macOS.
 - Distribution versions other than the ones in the table. Package names change between releases, so run
   `carryall apps check --manager <name>` on yours.
