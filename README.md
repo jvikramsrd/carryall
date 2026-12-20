@@ -11,11 +11,14 @@ script for whichever package manager the new machine has. **That part is optiona
 anything by itself.**
 
 - **Files**: Documents, Pictures, Music, Videos, Desktop, Downloads and any folder you add. One portable `.tar.zst` file.
-- **Apps**: records what's installed (winget, the Windows app list, apt, dnf, pacman, zypper, apk, xbps, portage, nix,
-  flatpak, snap, Homebrew, Chocolatey, Scoop) and keeps it as a readable list. Planning an install elsewhere is optional.
+- **Incremental and automatic**: save only what changed since the last backup, and run backups on a schedule with the
+  scheduler your computer already has (systemd, cron or Windows Task Scheduler).
+- **Apps**: records what's installed (winget, the Windows app list, apt, dnf, pacman and the AUR, zypper, apk, xbps,
+  portage, nix, flatpak, snap, Homebrew, Chocolatey, Scoop) and keeps it as a readable list, with a note where an app
+  needs a licence or sign-in again and where its settings live. Planning an install elsewhere is optional.
 - **Private**: optional password encryption (Argon2id + XChaCha20-Poly1305).
 - **Trustworthy**: every file is SHA-256 checksummed; verify and restore detect corruption.
-- **Pleasant**: a native GUI with progress, speed and time remaining, drag-and-drop, light and dark themes.
+- **Pleasant**: a native GUI with progress, speed and time remaining, drag-and-drop, light and pitch-dark themes.
 - **Scriptable**: the same engine runs headless from the command line, including a GUI-free static Linux build.
 
 | Home | Back up |
@@ -23,12 +26,12 @@ anything by itself.**
 | ![Home](docs/screenshots/01-home.png) | ![Back up](docs/screenshots/02-backup.png) |
 | **Progress** | **Restore** |
 | ![Progress](docs/screenshots/03-progress.png) | ![Restore](docs/screenshots/04-restore.png) |
+| **Restore an incremental backup** | **History** |
+| ![Restore an incremental backup](docs/screenshots/10-restore-incremental.png) | ![History](docs/screenshots/07-history.png) |
 | **Apps: the list from your old computer** | **Apps: the optional install plan** |
 | ![Apps](docs/screenshots/05-apps.png) | ![Optional install plan](docs/screenshots/06-apps-install.png) |
-| **History** | **Settings** |
-| ![History](docs/screenshots/07-history.png) | ![Settings](docs/screenshots/08-settings.png) |
-| **Dark theme** | |
-| ![Dark theme](docs/screenshots/09-home-dark.png) | |
+| **Settings, with automatic backups** | **Dark theme** |
+| ![Settings](docs/screenshots/08-settings.png) | ![Dark theme](docs/screenshots/09-home-dark.png) |
 
 *Screens rendered by the app itself with sample data (see [Development](#development)).*
 
@@ -40,13 +43,23 @@ Download from the [latest release](https://github.com/jvikramsrd/carryall/releas
 | System | File | Notes |
 |---|---|---|
 | Windows 10/11 (64-bit) | `carryall-<version>-windows-x86_64.exe` | A single portable program, nothing to install. It is not code-signed, so Windows SmartScreen may warn the first time: choose *More info*, then *Run anyway* |
-| Debian, Ubuntu and relatives | `carryall_<version>_amd64.deb` | `sudo apt install ./carryall_<version>_amd64.deb` |
+| Debian, Ubuntu, Pop!_OS, Mint and relatives | `carryall_<version>_amd64.deb` | `sudo apt install ./carryall_<version>_amd64.deb` |
 | Fedora, RHEL, AlmaLinux, Rocky, openSUSE | `carryall-<version>-1.el9.x86_64.rpm` | `sudo dnf install ./carryall-<version>-1.el9.x86_64.rpm`, or on openSUSE `sudo zypper --no-gpg-checks install ./carryall-<version>-1.el9.x86_64.rpm` (the packages are unsigned) |
+| Arch, Omarchy, Manjaro, EndeavourOS | build the package from this repository | `git clone https://github.com/jvikramsrd/carryall && cd carryall/packaging/arch && makepkg -si` (needs `base-devel`; `makepkg -s` installs Rust for you) |
+| NixOS, Nix | not packaged yet | use the static command-line build below, or `cargo build --release` |
+
+**Which version has what.** This page describes the source on the `main` branch. A release file's name tells you its
+version; `carryall --version` prints it. **v0.1.0 does not have incremental or automatic backups, and it has a restore
+vulnerability: see [SECURITY.md](SECURITY.md) before you restore an archive you did not make yourself.**
 
 The Linux packages contain the same program as the Windows one: the app menu entry opens the GUI, and `carryall --help`
 is the command line. They are built against glibc 2.34, so they run on Debian 12+, Ubuntu 22.04+, RHEL 9+ and Fedora.
-File dialogs use your desktop's `xdg-desktop-portal` (installed on nearly every GNOME and KDE system); without one,
-`zenity` is used if present. These are *recommended* packages, so install them if the Choose buttons do nothing.
+File dialogs use your desktop's `xdg-desktop-portal` (installed on nearly every GNOME and KDE system; on Hyprland and
+Omarchy install `xdg-desktop-portal-gtk`); without one, `zenity` is used if present. These are *recommended* packages,
+so install them if the Choose buttons do nothing. The window toolkit also loads a few small libraries when it starts
+(Wayland, xkbcommon and, for an X11 session, `libxkbcommon-x11` and the X11 client libraries); the packages recommend
+them, so a normal install pulls them in. If you installed with recommended packages switched off and the program
+stops at start-up on X11 with "libxkbcommon-x11.so could not be loaded", install that library.
 
 ### Build from source
 
@@ -74,8 +87,8 @@ cargo build --release --no-default-features --target x86_64-unknown-linux-musl
 support, for example AlmaLinux 9, which has glibc 2.34):
 
 ```sh
-packaging/deb/build-deb.sh target/release/carryall dist 0.1.0     # needs dpkg-deb
-packaging/rpm/build-rpm.sh target/release/carryall dist 0.1.0     # needs rpmbuild
+packaging/deb/build-deb.sh target/release/carryall dist 0.1.1     # needs dpkg-deb
+packaging/rpm/build-rpm.sh target/release/carryall dist 0.1.1     # needs rpmbuild
 ```
 
 ## Moving to another system, step by step
@@ -89,7 +102,79 @@ packaging/rpm/build-rpm.sh target/release/carryall dist 0.1.0     # needs rpmbui
    press **Plan an install** and choose the system you are installing on (it detects this computer's package managers
    by default). Review the plan, untick anything you don't want, and **Save script**. Read it, then run it.
 
-### Your list of apps, with or without installing
+If the backup is an incremental one, copy the earlier backups it builds on as well (see the next section).
+
+## Incremental and automatic backups
+
+A normal backup stores everything. An **incremental** backup stores only the files that are new or changed since an
+earlier backup, so a daily backup of a large folder takes seconds and a few kilobytes instead of gigabytes. Every
+backup still *describes* the whole folder, so verify and restore always see the complete picture.
+
+```sh
+carryall backup week1.tar.zst.enc ~/Documents                                   # full
+carryall backup week2.tar.zst.enc ~/Documents --incremental week1.tar.zst.enc   # only what changed
+carryall backup week3.tar.zst.enc ~/Documents --incremental week2.tar.zst.enc --full-every 7
+carryall info    week3.tar.zst.enc            # shows the chain and whether each earlier backup was found
+carryall verify  week3.tar.zst.enc            # checks this backup and every backup it builds on
+carryall restore week3.tar.zst.enc ~/restored # restores the whole folder, taking files from the right backup
+```
+
+In the app, switch on **Only save what changed since the last backup** on the *Back up* page. Carryall picks the newest
+earlier backup in the same folder with the same kind of encryption, and starts a new full backup once a chain reaches 7.
+
+How it works, and what to know:
+
+- **A chain, not a single file.** To restore week 3 you need week 3, week 2 and week 1. Carryall looks for the earlier
+  backups next to the file you give it; if they are somewhere else, point at them with `--base FOLDER` (or *Look in
+  another folder…* in the app). If one is missing, restore stops *before writing anything* and names the missing file.
+  **Keep the files of a chain together, and do not delete or rename an earlier backup that a later one needs.**
+- **Carryall never deletes your backups.** Nothing prunes old ones, so storage grows; once a new full backup exists you
+  can remove the older chain by hand.
+- **Encrypted chains** use one password for every backup in the chain. Verify and restore check the whole chain, and
+  damage in an earlier backup is reported (and stops a restore) like damage in the newest one.
+- **How "changed" is decided.** A file counts as unchanged when its size and its modification time (to the second) are
+  the same as in the earlier backup, the way `rsync` does by default. It is fast because it does not read unchanged
+  files. The trade-off: a file edited in a way that keeps both its size and its timestamp is not noticed until the next
+  full backup. Files you deleted are not restored from an incremental backup.
+- **Backups made with v0.1.0 cannot be used as a base**, because they have no identity to refer to. Start a new full
+  backup first.
+
+### Automatic backups
+
+Carryall uses the scheduler your computer already has instead of running a background service of its own:
+
+| System | Used | Notes |
+|---|---|---|
+| Linux with systemd | a systemd *user* timer | `Persistent=true`: a backup missed while the computer was off runs when it is next on |
+| Linux without systemd | your user crontab | one line tagged `# carryall:<name>`; cron does not catch up on missed runs |
+| Windows | Task Scheduler (`schtasks`), under `Carryall\<name>` | created with the task's default settings |
+
+```sh
+carryall schedule add docs --dir ~/Backups --every daily --at 02:00 --password-file ~/.carryall-pw ~/Documents ~/Pictures
+carryall schedule add docs --dir ~/Backups --print ~/Documents   # show exactly what would be set up, change nothing
+carryall schedule list
+carryall schedule remove docs
+```
+
+Or use **Settings → Automatic backups** in the app. Each run is `carryall auto-backup`, which makes an incremental
+backup on top of the newest earlier one (a full one when there is none, and a new full one every 7 backups; change it
+with `--full-every N`, or `--no-incremental` for a full backup every time), names it
+`<name>-<UTC time>.tar.zst[.enc]`, writes a short log (`carryall-auto.log`, kept small) next to the backups and uses a
+lock file so two runs never overlap.
+
+What to know:
+
+- **Encryption without anyone to type a password** needs a password file: a text file whose first line is the password,
+  readable only by you (`chmod 600`; on Linux Carryall refuses a file that others can read). Carryall stores the file's
+  *path* in the schedule, never the password. Anyone who can read that file can open those backups, so keep it in your
+  home folder. A schedule is refused when `CARRYALL_PASSWORD` is set but no password file was given, and a schedule
+  without a password file says plainly that its backups will **not** be encrypted.
+- **Failures are only written to the log.** There is no email or notification; look at `carryall-auto.log` now and then.
+- The computer has to be on at the scheduled time (except for the systemd catch-up above).
+- On Windows the Task Scheduler entry could only be checked by printing the command it would run; a real task was not
+  created during testing.
+
+## Your list of apps, with or without installing
 
 Whatever you decide about installing, you keep a copy of what the old computer had:
 
@@ -103,6 +188,23 @@ Apps Carryall recognises, plus anything you installed yourself, are listed. Libr
 summarised as a count (tick *Include libraries and system components*, or use `--all`, to see them). Names in the file
 come from the old computer, so they are written as plain text and can't turn into formatting.
 
+**Licences and settings.** An installed app does not expose its licence key or sign-in, so Carryall cannot copy them.
+What it does instead: for apps it knows need one (Microsoft 365, the Adobe apps, Spotify, Zoom, Slack, Discord, Docker
+Desktop, Steam and others, 32 in all) the list says so, with a *Sign-in or licence* badge in the app and a "Licence or sign-in" line in the saved list, so
+you remember to look up the key or log in again. For about 16 well-known apps (VS Code, VLC, OBS Studio, Neovim,
+KeePassXC, GIMP, Inkscape, qBittorrent, Audacity, Blender, Notepad++ and others) the list also shows the folder where the app keeps
+its settings.
+
+### Settings of your apps (optional)
+
+On the *Back up* page, **Settings of your apps** lists those settings folders that exist on this computer (caches and
+logs are left out). **Add to backup** puts one into the backup as an extra folder called `Settings - <app>`; from the
+command line use `carryall backup … --app-settings` (and `carryall apps settings` to see the list first). Restoring
+brings the folder back like any other; copying the files into place for the new system is up to you, because the same
+app can keep different things in different places on Windows and Linux. Settings can contain saved logins and tokens,
+so encrypt a backup that includes them. Apps outside this short list, and anything an app keeps in the Windows registry,
+are not found automatically: use *Add a folder…* for those.
+
 ### What the plan shows (optional)
 
 | Section | Meaning |
@@ -110,30 +212,62 @@ come from the old computer, so they are written as plain text and can't turn int
 | Ready to install | The same app is available for the target system |
 | Alternative | The app doesn't exist there; here is the closest equivalent (you can switch to another candidate) |
 | No equivalent | Nothing suitable in the catalog (for example, tied to one platform) |
-| Not recognised | Apps Carryall has no mapping for. They are listed so you can handle them by hand |
+| Not recognised | Apps Carryall has no mapping for. A package with the same name is offered, **unticked**, where one may exist |
 
 **Check availability** asks the target's package managers whether each package really exists in its repositories right
 now, and re-ranks the choices (for example, picks the Flatpak when the distro's own repository lacks the package).
-Libraries, drivers, runtimes and redistributables are left out of the plan automatically.
+Packages come and go, so the app shows *when* the check was made ("Checked 3 minutes ago", a warning when it is more
+than an hour old, "Not checked yet"), and the script's header carries the same information. Check again just before you
+install, on the computer you will install on. Libraries, drivers, runtimes and redistributables are left out of the plan
+automatically.
+
+**Apps the catalog does not know.** For those, Carryall tries the name the app had on the old system as a package name
+(for apt, dnf, pacman, zypper, apk, xbps, snap, Chocolatey, Scoop and Homebrew; never for Flatpak or winget, whose ids
+cannot be guessed). A same-name package may be a *different program*, so these are never ticked for you and are marked
+**Same-name guess**. With `--guesses` on the command line (which needs `--check`), only guesses that were found in the
+target's repositories are included, and the script says they are guesses.
+
+**What the script will do to your computer.** The scripts run your package managers as you, so they can ask for
+administrator rights. The *Install* card, the script's first lines and the saved report list this per package manager,
+for example "15 packages with DNF: runs with administrator rights, through sudo", "6 with Flatpak: installs system-wide
+and asks for your password", "AUR packages are built as you, then your helper asks for sudo", "Chocolatey needs
+PowerShell started as administrator". Read the script before you run it; it is plain text.
 
 The scripts are plain `sh` (Linux targets) or PowerShell (Windows targets). They only contain package names taken
-from the built-in catalog, never text from the app list, and they have a **dry-run** variant that shows what would be
-installed without installing anything. A step whose package manager is missing is skipped and counted, not hidden.
+from the built-in catalog (or the checked same-name guesses above), never text from the app list, and they have a
+**dry-run** variant that shows what would be installed without installing anything. A step whose package manager is
+missing is skipped and counted, not hidden.
 
-The catalog (`data/catalog.json`, ~90 popular apps across browsers, office, media, graphics, development tools,
-chat, utilities and security) is a plain JSON file: add a line to teach Carryall a new app.
+The catalog (`data/catalog.json`, 93 apps across browsers, office, media, graphics, development tools, chat, utilities
+and security) is a plain JSON file compiled into the program. **You can add your own apps without rebuilding**: put a
+`catalog.user.json` in Carryall's settings folder (`%APPDATA%\Carryall` on Windows, `~/.config/Carryall` on Linux)
+with the same shape as the built-in file:
+
+```json
+{ "apps": [ {
+  "id": "my-editor", "name": "My Editor", "cat": "Development",
+  "match": ["my editor"],
+  "pkgs": { "winget": "Acme.MyEditor", "apt": "my-editor", "flatpak": "org.acme.MyEditor" },
+  "licence": "Sign in with your Acme account after installing."
+} ] }
+```
+
+Your entries are checked: ids use `a-z 0-9 - _`, package names cannot contain shell characters or start with `-`, and
+settings folders must start with `{config}`, `{local}`, `{data}` or `{home}` and cannot climb out with `..`. An entry
+with the id of a built-in app replaces it; an entry that fails the checks is skipped and reported (in the app and by
+`carryall apps …`), and a broken file never removes the built-in catalog.
 
 ## Using the app
 
 | Page | What it does |
 |---|---|
 | Home | Status of your latest backup and shortcuts |
-| Back up | Pick folders (live size estimates), destination, password, compression, app list |
+| Back up | Pick folders (live size estimates), settings of your apps, destination, password, compression, app list, incremental |
 | Restore | Choose which folders to bring back, where to put them, what to do with existing files (overwrite, skip, keep both), and whether to save the list of apps from the old computer |
 | Apps | See the apps from this computer, a backup or a saved list, and save or copy the list. An optional section plans and scripts installing them elsewhere |
 | Verify | Check an archive end to end without extracting it |
 | History | Your backups, with Restore, Verify, Show in folder and Remove |
-| Settings | Theme, backup defaults, skipped files, the default restore behaviour, and your stored data (history) |
+| Settings | Theme, backup defaults, automatic backups, skipped files, the default restore behaviour, and your stored data (history) |
 
 Shortcuts: `Ctrl+1`…`Ctrl+7` switch pages, `F1` shows all shortcuts, `Esc` closes dialogs. Drop a folder on the
 window to back it up, an archive to restore or verify it, or an app list `.json` to plan from it.
@@ -145,20 +279,27 @@ Settings or with `--exclude`.
 
 ```sh
 carryall backup  OUT.tar.zst DIR [DIR…] [--no-apps] [--level 1-19] [-x PATTERN] [--no-default-excludes]
-carryall restore ARCHIVE DEST [--standard] [--only LABEL] [--conflict overwrite|skip|keep-both] [--no-app-list]
-carryall verify  ARCHIVE
-carryall info    ARCHIVE                      # what is inside: folders, size, source OS, app list
+                 [--incremental EARLIER_BACKUP [--full-every N]] [--app-settings]
+carryall restore ARCHIVE DEST [--standard] [--only LABEL] [--conflict overwrite|skip|keep-both] [--no-app-list] [--base FOLDER]
+carryall verify  ARCHIVE [--base FOLDER]
+carryall info    ARCHIVE                      # what is inside: folders, size, source OS, app list, earlier backups needed
+
+carryall auto-backup --dir BACKUPS [--name NAME] [--no-incremental] [--full-every N] DIR [DIR…]     # one automatic backup (what a schedule runs)
+carryall schedule add NAME --dir BACKUPS [--every hourly|daily|mon…sun] [--at HH:MM] [--password-file FILE] DIR [DIR…]
+carryall schedule list | remove NAME
 
 carryall apps managers                        # package managers found on this computer
 carryall apps scan   [-o apps.json] [--all]   # list installed apps
 carryall apps list   [--from local|apps.json|ARCHIVE] [--format md|csv|json] [--all] [-o FILE]   # just show the list
-carryall apps plan   [--from local|apps.json|ARCHIVE] [--target local|PRESET|apt,flatpak] [--check] [--json]
-carryall apps script [--from …] [--target …] [-o install.sh|install.ps1] [--dry-run] [--no-refresh]
+carryall apps settings                        # settings folders of known apps on this computer
+carryall apps plan   [--from local|apps.json|ARCHIVE] [--target local|PRESET|apt,flatpak] [--check] [--guesses] [--json]
+carryall apps script [--from …] [--target …] [-o install.sh|install.ps1] [--dry-run] [--no-refresh] [--check] [--guesses]
 carryall apps check  --manager apt            # does every catalog package exist in this distro's repositories?
 ```
 
-Target presets: `windows`, `apt`, `dnf`, `pacman`, `zypper`, `apk`, `xbps`, `portage`, `nix`, `flatpak`.
-Set `CARRYALL_PASSWORD` to encrypt on backup or decrypt on restore, verify, info and apps.
+Target presets: `windows`, `apt`, `dnf`, `pacman`, `omarchy` (pacman, the AUR through `yay` or `paru`, and Flatpak),
+`zypper`, `apk`, `xbps`, `portage`, `nix`, `flatpak`. Set `CARRYALL_PASSWORD` to encrypt on backup or decrypt on
+restore, verify, info and apps, or give `--password-file FILE` to read it from a file only you can read.
 
 ```powershell
 # Windows → Fedora, without touching either machine until you've read the script
@@ -176,10 +317,10 @@ command-line tool (it has no window and no GUI).
 ## What carries over, and what doesn't
 
 Carries over: file contents, names and modification times; the list of installed apps (as a readable file on restore).
-Does **not**: permissions and ownership, ACLs, application settings stored in the Windows registry, and
+Does **not**: permissions and ownership on Windows, ACLs, application settings stored in the Windows registry, and
 **symbolic links** (links are not followed or stored; the backup log and result name how many were skipped).
-Dotfiles and config folders are only included if you add them. Don't blindly restore `~/.ssh` or browser profiles from
-one OS onto another.
+Dotfiles and config folders are only included if you add them (or add an app's settings folder, above). Don't blindly
+restore `~/.ssh` or browser profiles from one OS onto another.
 
 Names Windows cannot store (`a:b.txt`, `CON`, trailing dots) are renamed on restore to Windows, and the result message
 says how many. Two names that differ only by case can collide on Windows.
@@ -188,18 +329,20 @@ says how many. Two names that differ only by case can collide on Windows.
 
 `.tar.zst` (tar compressed with zstd, multithreaded). Entries, in order:
 
-1. `carryall.json`: version, source OS, host, user, folders, counts
+1. `carryall.json`: version, source OS, host, user, folders, counts. An incremental backup (version 3) also carries its
+   own id, its position in the chain and the id, name and date of every earlier backup it needs
 2. `apps.json` (optional): the installed-app list
-3. `<Label>/<relative/path>`: your files, `/` separators
-4. `manifest.json`: path, size and SHA-256 of every file
+3. `<Label>/<relative/path>`: your files, `/` separators (an incremental backup holds only new or changed files)
+4. `manifest.json`: path, size, SHA-256 and which backup holds the content of every file in the *whole* current state
 
-An unencrypted archive can be opened with standard tools (`tar --zstd -xf`). Restore rejects entries that try to
-escape the destination folder.
+An unencrypted archive can be opened with standard tools (`tar --zstd -xf`); an incremental one only contains its own
+changed files. Restore checks every entry name and stops with an error at the first one that tries to leave the
+destination folder; see [SECURITY.md](SECURITY.md).
 
 ### Encryption format (`.enc`)
 
 ```
-"CAENC1" | salt (16) | stream nonce (19) | chunks…
+"PBENC1" | salt (16) | stream nonce (19) | chunks…
 ```
 
 - Key: Argon2id (64 MiB, 3 passes, 1 lane) from the password and salt
@@ -214,58 +357,109 @@ anything irreplaceable.
 
 | Layer | What it covers | How to run |
 |---|---|---|
-| Unit tests | Encryption edge cases, archive round-trip, package-manager output parsers, catalog consistency, plan and script safety | `cargo test` |
+| Unit tests | Encryption edge cases, archive round-trip, incremental chains, restore path safety, scheduler command and unit-file generation, package-manager output parsers, catalog and user-catalog checks, plan and script safety | `cargo test` |
 | GUI self-test | The real GUI code path: encrypted backup → verify → restore (including the saved app list) → byte-for-byte comparison | `CARRYALL_SELFTEST=<empty dir> carryall` |
-| Linux distributions | In a throwaway machine per distro: package-manager detection, scanning real installed packages, the catalog against that distro's live repositories, dry-run and real installs from generated scripts, backup/verify/restore, wrong password and truncated archive | `tests/linux/run-wsl.ps1` (WSL) or `tests/linux/run-docker.sh` (Docker) |
+| Linux distributions | In a throwaway machine per distro: package-manager detection, scanning real installed packages, the catalog against that distro's live repositories, dry-run and real installs from generated scripts, same-name guesses, backup/verify/restore, wrong password and truncated archive | `tests/linux/run-wsl.ps1` (WSL) or `tests/linux/run-docker.sh` (Docker) |
+| Incremental and automatic | Encrypted full → incremental → incremental chain, restore (also with a deleted file and a missing earlier backup), `--base`, damage in an earlier backup, `--full-every`, the password-file rules, four automatic runs, generated systemd units checked with `systemd-analyze verify`, a real crontab add/list/replace/remove | `tests/linux/incremental-test.sh <binary>` |
+| Read once | Counts with `strace` how many bytes of a 64 MiB file are read during a backup (it must be 64 MiB, once) | `tests/linux/read-once-test.sh <binary>` |
 | Windows ⇄ Linux | An encrypted archive made on Windows restored on Linux and the reverse, checksums compared (needs the console build of the Windows exe, see [Command line](#command-line)) | `tests/linux/cross-os.ps1` |
 | Linux packaging | `install.sh` and `uninstall.sh` in a throwaway home | `tests/linux/packaging-test.sh` |
-| `.deb` / `.rpm` | Install the package, check its files, use it from the command line (backup, verify, restore, wrong password), verify the package, remove it and check nothing is left | `tests/linux/package-install-test.sh <package>` |
+| `.deb` / `.rpm` / Arch package | Install the package, check its files, use it from the command line (backup, verify, restore, wrong password), verify the package, remove it and check nothing is left | `tests/linux/package-install-test.sh <package>` |
+| Nix | Real `nix-env` availability checks and installs from a generated script | `tests/linux/nix-test.sh <binary> <fixtures>` |
 
 `tests/linux/distro-test.sh` is the one script behind the distribution tests. It installs packages as root, so run it
-only in disposable machines. `tests/fixtures/known-gaps.txt` lists apps a distribution truly doesn't offer, so a new gap fails the test while old ones don't. A GitHub Actions workflow that runs it in containers (Debian, Ubuntu, Fedora, AlmaLinux, Arch, openSUSE, Alpine) is written but is not part of this repository yet and has never run.
+only in disposable machines. `tests/fixtures/known-gaps.txt` lists apps a distribution truly doesn't offer, so a new gap
+fails the test while old ones don't. The GitHub Actions workflow (`.github/workflows/ci.yml`) builds and tests on Ubuntu
+and Windows, runs the incremental, schedule and read-once tests on the static build, and runs the distribution test in
+containers (Debian, Ubuntu, Fedora, AlmaLinux, Arch, openSUSE Tumbleweed and Alpine). Alpine is allowed to fail.
 
 ### What has been run
 
 Last full run: 20 December 2026, on a Windows 11 PC with each distribution in its own WSL2 instance (real package
-managers, real network; the instances were reused from earlier runs, not recreated).
+managers, real network; the instances were reused from earlier runs, not recreated). Everything below was run on the
+code in this repository (version 0.1.1).
+
+**Distribution test** (`tests/linux/run-wsl.ps1`, the static command-line build):
 
 | Distribution | Package manager | Checks passed |
 |---|---|---|
-| Debian 13 | apt | 35 / 35 |
-| Ubuntu 24.04 | apt | 35 / 35 |
-| Fedora 44 | dnf | 35 / 35 |
-| AlmaLinux 9 (with EPEL) | dnf | 36 / 36 |
-| Arch Linux | pacman | 35 / 35 |
-| openSUSE Tumbleweed | zypper | 35 / 35 |
+| Debian 13 | apt | 36 / 36 |
+| Ubuntu 24.04 | apt | 36 / 36 |
+| Fedora 44 | dnf | 36 / 36 |
+| AlmaLinux 9 (with EPEL) | dnf | 37 / 37 |
+| Arch Linux | pacman | 36 / 36 |
+| openSUSE Tumbleweed | zypper | 36 / 36 |
 
-Also passing: `tests/linux/cross-os.ps1` on all six (Windows backup restored on Linux and the reverse, every file
-byte-for-byte, names Windows can't store renamed rather than dropped), `tests/linux/packaging-test.sh` on all six
-(install and uninstall), the 23 unit tests on Windows and on Linux, the GUI self-test on the Windows release build, and
-a Windows dry run of the generated PowerShell script against the real winget catalog.
+**Also passing**
 
-The release packages were installed, used and removed with `tests/linux/package-install-test.sh`: the `.deb` on Debian 13
-and Ubuntu 24.04 (17 / 17 checks each), the `.rpm` on Fedora 44, AlmaLinux 9 and openSUSE Tumbleweed (16 / 16 each).
-That run installs without recommended packages, so it covers the package and the command line, not a desktop session.
-
-The Linux GUI was run for the first time on Ubuntu 24.04 under WSLg: the GUI self-test (backup → verify → restore
-through the GUI code, byte-for-byte comparison) passed in a Wayland session and in an X11 session, and all screens
-render. That is software rendering inside WSL, not a native desktop.
+- *Unit tests*: 56 on Windows (the GUI build and the command-line-only build) and 59 on Linux (some tests only run on
+  Unix, for file permissions).
+- *Windows ⇄ Linux* (`tests/linux/cross-os.ps1`) on all six distributions: encrypted archives restored on the other
+  system byte for byte (accents, CJK, spaces, CRLF, empty and binary files), names Windows can't store renamed rather
+  than dropped. `tests/linux/packaging-test.sh` (install and uninstall scripts) on all six.
+- *Packages*: the `.deb` installed, used and removed on Debian 13 and Ubuntu 24.04 (17 / 17 checks each); the `.rpm` on
+  Fedora 44, AlmaLinux 9 and openSUSE Tumbleweed (16 / 16 each); the Arch package, built with `makepkg` (which runs the
+  unit tests) and tested on Arch (16 / 16). Installing the `.rpm` (on Fedora and openSUSE) or the `.deb` (on Debian) with
+  recommended packages switched on, as by default, pulls in every library the GUI loads, for Wayland and for X11
+  (an earlier build of the packages did not list them all: the program stopped at start-up on openSUSE under X11, and
+  on Fedora under Wayland, until a library was installed by hand).
+- *Incremental and automatic backups*: 37 checks on Debian 13 with the static build (encrypted full → incremental →
+  incremental chain, restore identical with a deleted file, a missing earlier backup named and nothing written,
+  `--base`, damage in an earlier backup detected, `--full-every`, four automatic runs, log and lock behaviour,
+  generated systemd units accepted by `systemd-analyze verify`, a real crontab add, list, replace and remove). The same
+  chain was run end to end on Windows (encrypted, restore identical, missing earlier backup refused, `--base`).
+- *Each file is read once*: with `strace`, a 64 MiB file is read exactly 64 MiB (67,108,864 bytes) during a backup. A
+  unit test checks that the progress bar passes at least four positions inside one 48 MiB file.
+- *Memory and speed*: 150,003 files (529 MB): a full backup takes 6 s and 210 MiB of memory at most, an incremental
+  backup with nothing changed 3.4 s and 235 MiB, verifying a whole chain uses 112 MiB, restoring one 12 s and 112 MiB.
+  `valgrind` reports no leaks or invalid accesses for backup, incremental backup, info, verify and restore of a chain,
+  automatic backup, `schedule add --print`, `apps list`, `apps plan --guesses` and `apps settings`.
+- *Nix*: a real Nix 2.35.6 (installed from Fedora's own repository): availability checks and a real install of
+  packages from a generated script (19 / 19).
+- *Omarchy*: an Arch machine set up to look like Omarchy (its `os-release`, web-app launchers in
+  `~/.local/share/applications`) is recognised, its web apps are listed with their address, and the `omarchy` target
+  plans pacman, AUR and Flatpak steps (the AUR step against a stand-in `yay`, see below).
+- *GUI*: the self-test (backup → verify → restore, byte for byte) passed on the Windows release build, and under WSLg on
+  Debian 13 and Ubuntu 24.04 (from the `.deb`), Fedora 44 and openSUSE Tumbleweed (from the `.rpm`), each in a Wayland
+  session and in an X11 session; all ten screens render on Debian, Fedora and openSUSE under software OpenGL. The Linux
+  GUI uses 205 to 245 MB of memory in those runs. That is software rendering inside WSL, not a native desktop.
+- *Windows*: the generated PowerShell script for a Linux app list was dry-run against the real winget catalog (10 of
+  10 succeeded), and `schedule add --print` prints the exact `schtasks` command it would run.
+- *Security*: an archive with an entry named `../.bashrc-test` is refused and nothing is written outside the destination;
+  `cargo audit` reports no known vulnerabilities (see [SECURITY.md](SECURITY.md)).
+- *CI*: the GitHub Actions workflow has run on this repository. Its openSUSE Tumbleweed job failed once, in a step that
+  passes in WSL (the workflow has changed since and has not been re-checked there).
 
 ### What has **not** been run
 
-- **Alpine (apk), Void (xbps), Gentoo (portage), Nix, Snap, Homebrew, Chocolatey and Scoop** have never been run on a
-  real system. Their code is covered by parser unit tests and syntax checks of the generated scripts, nothing more.
-  The unpublished CI workflow includes Alpine, but it has never run.
+- **The real AUR.** The Omarchy and AUR route was only run against a stand-in `yay` that records what it is asked. The
+  safety checks of the tool used to build this project blocked building the real `yay` from the AUR (it means
+  running someone else's build recipe), so installing from the real AUR with a real helper has **not** been tested.
+- **Real Omarchy and Hyprland.** Omarchy was simulated on Arch (see above), not run. The GUI has not been tried on a
+  Hyprland desktop.
+- **Pop!_OS.** The `.deb` was tested on Debian 13 and Ubuntu 24.04, which Pop!_OS is built on, but not on Pop!_OS itself.
+  **NixOS** as an operating system was not tested either: Nix was tested as a package manager on Fedora, and Carryall
+  itself has no Nix package.
+- **Alpine (apk), Void (xbps), Gentoo (portage), Snap, Homebrew, Chocolatey and Scoop** have never been run on a real
+  system. Their code is covered by parser unit tests and syntax checks of the generated scripts, nothing more. The CI
+  workflow includes Alpine, but it is allowed to fail.
 - **Real installs through winget and Flatpak.** Dry runs and availability checks were run; installing dozens of large
   apps was not.
+- **A real Windows scheduled task.** `schedule add` was only run with `--print` on Windows, and a systemd timer was
+  checked with `systemd-analyze` and by running `auto-backup` by hand, not left running to see it fire on its own.
+- **Settings folder paths** for the 16 known apps come from each app's documented location. Apart from qBittorrent and
+  VLC on the Windows PC used for development they were never checked against a real installation (a folder that does
+  not exist is simply not offered).
+- **A same-name guess that really exists** was covered by unit tests with simulated availability, and by `--check` on
+  six distributions where the guess in the test data did not exist (so it was correctly left out); a guess that is found
+  and then really installed was not run.
 - **The GUI on a native Linux desktop** (GNOME, KDE, hardware-accelerated rendering) and the **native file dialogs**
-  (`xdg-desktop-portal`). The GUI has only run under WSLg on Ubuntu 24.04, where the dialogs were not exercised. The
-  packages were not tried on Debian 12 or Ubuntu 22.04 (they should work: the binary needs glibc 2.34 or newer).
+  (`xdg-desktop-portal`). The GUI has only run under WSLg. The packages were not tried on Debian 12 or Ubuntu 22.04
+  (they should work: the binary needs glibc 2.34 or newer).
 - **The Windows exe on other machines.** It was built and run on one Windows 11 PC, and is not code-signed.
 - ARM and macOS.
 - Distribution versions other than the ones in the table. Package names change between releases, so run
   `carryall apps check --manager <name>` on yours.
-
 
 ## Development
 
@@ -277,35 +471,50 @@ cargo run -- apps managers                  # headless mode
 ```
 
 Regenerate the screenshots in this README (renders each screen with sample data, saves PNGs, exits; never touches
-your real settings):
+your real settings or reads this computer's app settings folders):
 
 ```powershell
 $env:CARRYALL_SCREENSHOTS = "docs\screenshots"; cargo run
+$env:CARRYALL_SCREENSHOT_THEME = "dark"     # optional: render every screen in the dark theme to check it
 ```
 
 Layout:
 
 | Path | Purpose |
 |---|---|
-| `src/core.rs` | Backup, restore and verify engine |
+| `src/core.rs` | Backup, restore and verify engine, including incremental chains |
 | `src/crypto.rs` | Streaming encryption |
+| `src/auto.rs`, `src/schedule.rs` | Automatic backups and the systemd, cron and Task Scheduler glue |
 | `src/apps.rs` | Reads installed apps from each package manager |
-| `src/catalog.rs`, `data/catalog.json` | App catalog: identifiers per package manager and alternatives |
-| `src/plan.rs` | Readable app list, migration plan, availability checks, script generation |
+| `src/catalog.rs`, `data/catalog.json` | App catalog: identifiers per package manager, alternatives, licence notes, settings folders, your own entries |
+| `src/plan.rs` | Readable app list, migration plan, same-name guesses, availability checks, script generation |
 | `src/cli.rs`, `src/main.rs` | Command line and entry point |
 | `src/ui/` | The egui interface |
 | `tests/linux/`, `tests/fixtures/` | Distribution test harness |
-| `packaging/linux/` | Desktop entry, icon, install and uninstall scripts |
+| `packaging/` | Desktop entry and icon, install scripts, `.deb`, `.rpm` and Arch `PKGBUILD` |
 
-## Limitations
+## Limits that remain
 
-- No incremental or scheduled backups; every run writes a full archive
-- Files are hashed before they are archived, so each file is read twice during a backup
-- The progress bar advances per file, so a single very large file looks paused until it finishes
-- The app catalog covers popular apps. Anything else is listed under "Not recognised" for manual handling
-- The readable app list shows app names, versions and package managers; it can't tell you your apps' settings or licences
-- Package availability changes. Use **Check availability** just before you install
-- Install scripts run package managers with your privileges (`sudo` for system packages on Linux). Read them first
+Some earlier limitations are gone; the ones below are real and are not something a program can remove.
+
+- **Backups of the same folder.** Incremental backups tell a file changed by its size and modification time, not by
+  reading it, so an edit that keeps both unchanged is missed until the next full backup. A chain has to be kept
+  together, and old backups are never deleted for you.
+- **Automatic backups** need the computer to be on (systemd catches up on a missed run, cron and Windows do not), report
+  failures only in a log file, and an encrypted schedule needs a password file that anyone who can read it can use.
+- **The app catalog covers 93 popular apps** (plus the ones you add yourself). For anything else Carryall can only
+  offer a same-name package that may be a different program, or leave it for you under "Not recognised".
+- **Licences and sign-ins cannot be read from an app**, so they cannot be moved. Carryall tells you which apps need
+  them. Settings are only found for about 16 apps, are not applied on the new system for you, and anything kept in
+  the Windows registry is out of reach.
+- **Package availability changes.** A check is only true for the moment it was made and for the repositories on the
+  computer that made it; the app and the script say when that was.
+- **Installing system packages needs administrator rights.** The scripts run your package managers as you (with `sudo`
+  where needed); Carryall lists exactly what will run, and you should read the script before running it.
+
+Fixed since v0.1.0, from the earlier list of limitations: every file is read once while it is hashed and archived
+(measured: a 64 MiB file is read exactly 64 MiB during a backup), and the progress bar moves with the bytes read, so a
+single very large file no longer looks paused.
 
 ## License
 
