@@ -1,0 +1,50 @@
+# Packages an already-built GUI binary (see packaging/rpm/build-rpm.sh).
+%global debug_package %{nil}
+%global __os_install_post %{nil}
+%global _build_id_links none
+
+Name:           carryall
+Version:        %{?pkgversion}%{!?pkgversion:0.1.0}
+Release:        1%{?dist}
+Summary:        Carry your files and app list between Windows and Linux
+License:        MIT
+URL:            https://github.com/jvikramsrd/carryall
+BuildArch:      x86_64
+Recommends:     xdg-desktop-portal
+Recommends:     dbus-libs
+Recommends:     libxkbcommon
+Recommends:     libwayland-client
+Suggests:       zenity
+
+%description
+Carryall backs up your files and the list of apps you use into one portable
+archive (optional password encryption, SHA-256 checksums), and restores it on
+Windows or Linux. Restore also saves a readable list of the apps from the old
+computer. Helping you reinstall them on another system, with equivalents for
+apps that don't exist there, is optional and never automatic.
+
+The same binary is a command-line tool: run "carryall --help".
+
+%prep
+
+%build
+
+%install
+install -Dm755 %{_sourcedir}/carryall %{buildroot}%{_bindir}/carryall
+install -Dm644 %{_sourcedir}/carryall.desktop %{buildroot}%{_datadir}/applications/carryall.desktop
+install -Dm644 %{_sourcedir}/carryall.png %{buildroot}%{_datadir}/icons/hicolor/256x256/apps/carryall.png
+install -Dm644 %{_sourcedir}/carryall.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/carryall.svg
+install -Dm644 %{_sourcedir}/README.md %{buildroot}%{_docdir}/%{name}/README.md
+install -Dm644 %{_sourcedir}/LICENSE %{buildroot}%{_licensedir}/%{name}/LICENSE
+
+%files
+%{_bindir}/carryall
+%{_datadir}/applications/carryall.desktop
+%{_datadir}/icons/hicolor/256x256/apps/carryall.png
+%{_datadir}/icons/hicolor/scalable/apps/carryall.svg
+%doc %{_docdir}/%{name}/README.md
+%license %{_licensedir}/%{name}/LICENSE
+
+%changelog
+* Sun Dec 20 2026 Jyothi Vikrama Simha Reddy Dirisinapu <169219183+jvikramsrd@users.noreply.github.com> - 0.1.0-1
+- First release

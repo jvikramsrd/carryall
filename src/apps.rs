@@ -358,6 +358,7 @@ pub fn parse_winget_export(text: &str) -> Vec<InstalledApp> {
 }
 
 /// Names the Windows uninstall list contains that are not applications.
+#[cfg_attr(not(windows), allow(dead_code))] // only the Windows registry scanner calls it
 pub fn is_noise(name: &str) -> bool {
     let n = name.to_lowercase();
     n.starts_with("update for")
