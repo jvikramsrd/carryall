@@ -343,6 +343,14 @@ pub fn base_name(pkg: &str) -> &str {
     pkg.split_whitespace().next().unwrap_or(pkg)
 }
 
+/// On Ubuntu, apt packages such as `firefox` and `chromium-browser` are transitional: their candidate is
+/// a `1snap…` version that only installs a snap. Such a package is not an apt install, so the plan should
+/// fall back to Flatpak or Snap rather than quietly installing a snap wrapper. Seen on Ubuntu 24.04:
+/// `firefox` has the candidate `1:1snap1-0ubuntu5`.
+pub fn is_snap_wrapper(candidate: &str) -> bool {
+    candidate.contains("1snap")
+}
+
 /// Check which of `pkgs` exist for `manager` on this machine. Missing keys = could not tell.
 pub fn check_manager(manager: &str, pkgs: &[String]) -> HashMap<String, bool> {
     let mut res = HashMap::new();
@@ -361,7 +369,7 @@ pub fn check_manager(manager: &str, pkgs: &[String]) -> HashMap<String, bool> {
                     if !l.starts_with(' ') && l.ends_with(':') {
                         cur = Some(l.trim_end_matches(':'));
                     } else if let (Some(c), Some(v)) = (cur, l.trim().strip_prefix("Candidate:")) {
-                        if v.trim() != "(none)" {
+                        if v.trim() != "(none)" && !is_snap_wrapper(v.trim()) {
                             ok.insert(c);
                         }
                     }
@@ -1160,6 +1168,13 @@ pub fn report_markdown(inv: &Inventory, target: &Target, items: &[PlanItem]) -> 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ubuntu_snap_transitional_candidates_are_not_apt_installs() {
+        assert!(super::is_snap_wrapper("1:1snap1-0ubuntu5"), "Ubuntu 24.04 firefox");
+        assert!(!super::is_snap_wrapper("2.63.1+24.04"), "snapd itself");
+        assert!(!super::is_snap_wrapper("128.0-1~deb13u1"), "a real Debian package");
+    }
+
     use super::*;
 
     fn inv(os: &str, apps: &[(&str, &str, &str)]) -> Inventory {

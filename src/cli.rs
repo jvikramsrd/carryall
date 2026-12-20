@@ -83,6 +83,8 @@ pub enum Command {
     },
     /// Show what is inside an archive
     Info { archive: PathBuf },
+    /// Steps that usually follow a restore on this computer. Carryall never runs them: you read and run each one.
+    Checklist,
     /// Installed apps and moving them between systems
     #[command(subcommand)]
     Apps(AppsCmd),
@@ -406,6 +408,7 @@ pub fn run(cli: Cli) -> Result<()> {
             );
             r.finish();
             println!("{}", res?.message);
+            println!("Next, the steps for this computer: carryall checklist");
         }
         Command::Verify { archive, bases } => {
             let r = runner();
@@ -429,6 +432,7 @@ pub fn run(cli: Cli) -> Result<()> {
                 }
             }
         }
+        Command::Checklist => print!("{}", crate::device::text(crate::device::this_computer())),
         Command::Apps(a) => apps_cmd(a)?,
         Command::AutoBackup { dir, name, dirs, no_incremental, full_every, level, excludes, no_default_excludes, no_apps } => {
             let mut ex = if no_default_excludes { Vec::new() } else { core::default_excludes() };

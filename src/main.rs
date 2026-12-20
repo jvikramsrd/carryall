@@ -9,6 +9,7 @@ mod catalog;
 mod cli;
 mod core;
 mod crypto;
+mod device;
 mod notify;
 mod plan;
 mod schedule;

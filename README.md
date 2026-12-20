@@ -295,6 +295,7 @@ carryall backup  OUT.tar.zst DIR [DIR…] [--no-apps] [--level 1-19] [-x PATTERN
 carryall restore ARCHIVE DEST [--standard] [--only LABEL] [--conflict overwrite|skip|keep-both] [--no-app-list] [--base FOLDER]
 carryall verify  ARCHIVE [--base FOLDER]
 carryall info    ARCHIVE                      # what is inside: folders, size, source OS, app list, earlier backups needed
+carryall checklist                            # steps that usually follow a restore on this computer (Carryall never runs them)
 
 carryall auto-backup --dir BACKUPS [--name NAME] [--no-incremental] [--full-every N] DIR [DIR…]     # one automatic backup (what a schedule runs)
 carryall schedule add NAME --dir BACKUPS [--every hourly|daily|mon…sun] [--at HH:MM] [--password-file FILE] DIR [DIR…]
