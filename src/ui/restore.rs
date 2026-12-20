@@ -5,6 +5,7 @@ use super::pick::ArchivePick;
 use super::widgets::{self, Btn, Tone};
 use super::{App, Kind, Page, theme, util};
 use crate::core::{self, Conflict, RestoreOptions};
+use crate::device;
 use crate::settings::Settings;
 use eframe::egui::{Align, Context, Layout, RichText, Ui};
 use std::path::PathBuf;
@@ -184,5 +185,44 @@ impl App {
                 self.go(ctx, Page::Apps);
             }
         }
+        after_restore_card(ui);
     }
+}
+
+/// The steps for this computer after a restore. Advice only: Carryall never runs them.
+fn after_restore_card(ui: &mut Ui) {
+    let p = theme::pal(ui);
+    let c = device::this_computer();
+    let found = device::found_summary(&c.profile);
+    widgets::card(ui, |ui| {
+        widgets::card_title(ui, "After you restore", Some("Carryall never runs these steps. A badge marks each command that changes this computer."));
+        if !found.is_empty() {
+            ui.label(RichText::new(format!("Found on this computer: {found}")).size(12.5).color(p.muted));
+        }
+        for g in &c.groups {
+            ui.add_space(8.0);
+            ui.label(RichText::new(g.title).font(theme::font_sb(13.0)).color(p.accent));
+            for (i, s) in g.steps.iter().enumerate() {
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("{}. {}", i + 1, s.title)).font(theme::font_sb(14.0)).color(p.text));
+                    if s.changes {
+                        widgets::badge_i(ui, Icon::Alert, "changes this computer", Tone::Warn);
+                    }
+                });
+                ui.label(RichText::new(&s.detail).size(12.5).color(p.muted));
+                if let Some(cmd) = &s.command {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(cmd).monospace().color(p.text));
+                        if widgets::button(ui, "Copy", Btn::Ghost, true).clicked() {
+                            ui.ctx().copy_text(cmd.clone());
+                        }
+                    });
+                }
+                if let Some(src) = s.source {
+                    ui.hyperlink_to(RichText::new("Guide").size(12.0), src);
+                }
+            }
+        }
+    });
 }
