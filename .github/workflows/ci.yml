@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release
+      - run: cargo build --release --no-default-features
+      - run: cargo test --release
+      - name: GUI end-to-end self-test (backup, verify, restore)
+        # The Linux run needs software OpenGL under Xvfb, which has not been tried yet, so it can't block the build.
+        continue-on-error: ${{ runner.os == 'Linux' }}
+        shell: bash
+        run: |
+          mkdir selftest
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get install -y xvfb libgl1-mesa-dri
+            CARRYALL_SELFTEST="$PWD/selftest" xvfb-run -a target/release/carryall
+          else
+            CARRYALL_SELFTEST="$(pwd -W)/selftest" target/release/carryall.exe
+          fi
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p dist/carryall-linux-x86_64
+          cp target/release/carryall packaging/linux/* README.md LICENSE dist/carryall-linux-x86_64/
+          tar -C dist -czf carryall-linux-x86_64.tar.gz carryall-linux-x86_64
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Compress-Archive -Path target/release/carryall.exe, README.md, LICENSE -DestinationPath carryall-windows-x86_64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: carryall-${{ runner.os }}
+          path: |
+            carryall-linux-x86_64.tar.gz
+            carryall-windows-x86_64.zip
+          if-no-files-found: ignore
+
+  # A static, GUI-free build that runs on any Linux distribution.
+  static-cli:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --no-default-features --target x86_64-unknown-linux-musl
+      - uses: actions/upload-artifact@v4
+        with:
+          name: carryall-cli-musl
+          path: target/x86_64-unknown-linux-musl/release/carryall
+
+  # Runs tests/linux/distro-test.sh in a throwaway container per distribution: native package
+  # managers (apt, dnf, pacman, zypper, apk), the catalog against each distro's real repositories,
+  # generated install scripts, and backup/verify/restore.
+  distros:
+    needs: static-cli
+    runs-on: ubuntu-latest
+    # Alpine (busybox) has not been run yet, so it is allowed to fail until it has.
+    continue-on-error: ${{ matrix.image == 'alpine:latest' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [debian:trixie, ubuntu:24.04, fedora:latest, almalinux:9, archlinux:latest, opensuse/tumbleweed, alpine:latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: carryall-cli-musl
+          path: bin
+      - name: Run distro tests in ${{ matrix.image }}
+        run: |
+          chmod +x bin/carryall
+          docker run --rm -v "$PWD:/w:ro" "${{ matrix.image }}" sh -c \
+            "mkdir -p /t/x && cp /w/bin/carryall /t/carryall && cp -r /w/tests/fixtures /t/fixtures && tr -d '\r' < /w/tests/linux/distro-test.sh > /t/distro-test.sh && cd /t && sh ./distro-test.sh ./carryall ./fixtures /t/x"
