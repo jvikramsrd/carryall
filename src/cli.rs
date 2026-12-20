@@ -134,7 +134,7 @@ pub enum ScheduleCmd {
         /// hourly, daily, or a weekday (mon … sun)
         #[arg(long, default_value = "daily")]
         every: String,
-        /// Time of day, 24 hours (for hourly: the minute past each hour)
+        /// Time of day, 24 hours, like 02:30 (for hourly: the minute past each hour, like 30)
         #[arg(long, default_value = "02:00")]
         at: String,
         #[arg(long)]
@@ -462,7 +462,7 @@ fn schedule_cmd(cmd: ScheduleCmd, password_file: Option<&Path>) -> Result<()> {
                 bail!("The schedule name may only contain letters, digits, '-' and '_'.");
             }
             let every = schedule::parse_every(&every)?;
-            let (hour, minute) = schedule::parse_time(&at)?;
+            let (hour, minute) = schedule::parse_at(every, &at)?;
             // A scheduled backup runs with nobody there to type a password.
             if password_file.is_none() && password().is_some() {
                 bail!("CARRYALL_PASSWORD is set, but a scheduled backup cannot read your environment. Put the password in a file only you can read and pass --password-file <FILE>, or unset CARRYALL_PASSWORD to schedule unencrypted backups.");
