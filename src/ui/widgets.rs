@@ -240,7 +240,10 @@ pub fn switch_row(ui: &mut Ui, label: &str, hint: &str, on: &mut bool) -> bool {
     let p = theme::pal(ui);
     let mut changed = false;
     ui.horizontal(|ui| {
+        // keep a long hint from running under the switch
+        let text_w = (ui.available_width() - 64.0).max(120.0);
         ui.vertical(|ui| {
+            ui.set_max_width(text_w);
             ui.spacing_mut().item_spacing.y = 1.0;
             ui.label(RichText::new(label).font(theme::font_sb(14.0)).color(p.text));
             if !hint.is_empty() {

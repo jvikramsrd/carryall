@@ -32,6 +32,8 @@ pub struct State {
     cancel: Arc<AtomicBool>,
     epoch: u64,
     ex_key: String,
+    /// Settings folders of known apps that exist on this computer (looked up once).
+    app_settings: Option<Vec<crate::catalog::SettingsFolder>>,
 }
 
 impl State {
@@ -49,6 +51,7 @@ impl State {
             cancel: Arc::new(AtomicBool::new(false)),
             epoch: 0,
             ex_key: s.excludes.join("\n"),
+            app_settings: None,
         }
     }
 
@@ -78,7 +81,7 @@ impl State {
                 continue;
             }
             self.pending.insert(src.path.clone());
-            let (tx, cancel, epoch, path, excl, c) = (self.tx.clone(), self.cancel.clone(), self.epoch, src.path.clone(), s.excludes.clone(), ctx.clone());
+            let (tx, cancel, epoch, path, excl, c) = (self.tx.clone(), self.cancel.clone(), self.epoch, src.path.clone(), s.excludes.iter().chain(&src.excludes).cloned().collect::<Vec<_>>(), ctx.clone());
             std::thread::spawn(move || {
                 let (files, bytes) = core::scan_folder(&path, &excl, &cancel);
                 if !cancel.load(Ordering::Relaxed) {
@@ -102,7 +105,7 @@ impl State {
             label = format!("{base} {n}");
             n += 1;
         }
-        s.sources.push(SavedSource { label, path: p, on: true, custom: true });
+        s.sources.push(SavedSource { label, path: p, on: true, custom: true, excludes: Vec::new() });
     }
 
     fn password_ok(&self) -> bool {
@@ -111,6 +114,12 @@ impl State {
 
     pub fn demo_set(&mut self, path: PathBuf, files: u64, bytes: u64) {
         self.est.insert(path, (files, bytes));
+    }
+
+    /// Sample settings folders for the screenshots, so they never show this computer's own.
+    pub fn demo_app_settings(&mut self, home: &std::path::Path) {
+        let mk = |app: &str, rel: &str, skip: &[&str]| crate::catalog::SettingsFolder { app: app.into(), label: format!("Settings - {app}"), path: home.join(rel), skip: skip.iter().map(|s| s.to_string()).collect() };
+        self.app_settings = Some(vec![mk("Visual Studio Code", "AppData/Roaming/Code/User", &["workspaceStorage", "History"]), mk("VLC media player", "AppData/Roaming/vlc", &[])]);
     }
 
     pub fn set_sample_password(&mut self, pw: &str) {
@@ -173,6 +182,40 @@ impl App {
             self.save();
         }
 
+        // ---- settings of apps (optional)
+        let found = self.backup.app_settings.get_or_insert_with(crate::catalog::settings_folders).clone();
+        if !found.is_empty() {
+            let mut add: Option<usize> = None;
+            widgets::card(ui, |ui| {
+                widgets::card_title(ui, "Settings of your apps", Some("Optional. These apps keep their settings in folders Carryall knows. Add the ones you want: they are saved in the backup, and you copy back what you need by hand. Settings can hold saved logins or tokens, so encrypt the backup."));
+                for (i, f) in found.iter().enumerate() {
+                    if i > 0 {
+                        widgets::divider(ui);
+                    }
+                    let added = self.settings.sources.iter().any(|s| s.path == f.path);
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            ui.label(RichText::new(&f.app).font(theme::font_sb(14.0)).color(p.text));
+                            ui.label(RichText::new(util::truncate_start(&util::short_path(&f.path), 58)).size(12.0).color(p.faint));
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if added {
+                                widgets::badge_i(ui, Icon::Check, "Added", Tone::Ok);
+                            } else if widgets::button_i(ui, "Add to backup", Btn::Secondary, true, Some(Icon::Plus)).clicked() {
+                                add = Some(i);
+                            }
+                        });
+                    });
+                }
+            });
+            if let Some(i) = add {
+                let f = &found[i];
+                self.settings.sources.push(SavedSource { label: f.label.clone(), path: f.path.clone(), on: true, custom: true, excludes: f.skip.clone() });
+                self.save();
+            }
+        }
+
         // ---- destination
         widgets::card(ui, |ui| {
             widgets::card_title(ui, "Save to", Some("A new file is created each time. Older backups are never overwritten."));
@@ -228,6 +271,12 @@ impl App {
             widgets::divider(ui);
             ui.add_space(6.0);
             if widgets::switch_row(ui, "Include the list of installed apps", "A record of your apps travels with the backup, so you can always see what you had. Installing any of them again is optional. Only names and versions are stored.", &mut self.settings.include_apps) {
+                let _ = self.settings.save();
+            }
+            ui.add_space(6.0);
+            widgets::divider(ui);
+            ui.add_space(6.0);
+            if widgets::switch_row(ui, "Only save what changed since the last backup", "Faster and much smaller. Restoring needs the earlier backups too, so keep them in the same folder. After 7 of these a new full backup is made.", &mut self.settings.incremental) {
                 let _ = self.settings.save();
             }
             ui.add_space(6.0);
@@ -295,7 +344,7 @@ impl App {
     }
 
     pub(super) fn start_backup(&mut self, ctx: &Context) {
-        let sources: Vec<Source> = self.settings.sources.iter().filter(|s| s.on).map(|s| Source { label: s.label.clone(), path: s.path.clone() }).collect();
+        let sources: Vec<Source> = self.settings.sources.iter().filter(|s| s.on).map(|s| Source { label: s.label.clone(), path: s.path.clone(), excludes: s.excludes.clone() }).collect();
         let Some(dir) = self.settings.out_dir.clone() else { return };
         if let Err(e) = std::fs::create_dir_all(&dir) {
             self.toast(ctx, Tone::Err, format!("Can't use that folder: {e}"));
@@ -306,6 +355,9 @@ impl App {
         let out = dir.join(format!("backup-{host}-{}.tar.zst{}", util::stamp(), if enc { ".enc" } else { "" }));
         let password = enc.then(|| self.backup.pw.clone());
         let (level, excludes, want_apps) = (self.settings.compression.level(), self.settings.excludes.clone(), self.settings.include_apps);
+        // The newest earlier backup in this folder made the same way (its password is the one just typed).
+        let incremental = self.settings.incremental;
+        let candidate = self.settings.history.iter().find(|h| h.encrypted == enc && h.path.parent() == Some(dir.as_path()) && h.path.is_file()).map(|h| h.path.clone());
         self.backup.pw.clear();
         self.backup.pw2.clear();
         self.spawn(ctx, Kind::Backup, "Backing up your files", None, move |job| {
@@ -313,7 +365,11 @@ impl App {
                 job.progress.set_item("Listing installed apps");
                 apps::scan()
             });
-            core::backup(&BackupOptions { sources, out, password, level, excludes, apps: inv }, job)
+            let (base, why) = crate::auto::pick_base(candidate, incremental, 7, password.as_deref());
+            if incremental {
+                job.log(why);
+            }
+            core::backup(&BackupOptions { sources, out, password, level, excludes, apps: inv, base }, job)
         });
     }
 }

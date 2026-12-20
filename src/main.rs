@@ -4,11 +4,13 @@
 #![cfg_attr(not(feature = "gui"), allow(dead_code))]
 
 mod apps;
+mod auto;
 mod catalog;
 mod cli;
 mod core;
 mod crypto;
 mod plan;
+mod schedule;
 mod settings;
 mod shell;
 #[cfg(feature = "gui")]

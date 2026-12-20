@@ -13,6 +13,7 @@ use chacha20poly1305::{
 
 };
 use std::io::{self, Read, Write};
+use zeroize::Zeroizing;
 
 pub const MAGIC: &[u8; 6] = b"PBENC1";
 const SALT: usize = 16;
@@ -20,12 +21,12 @@ const NONCE: usize = 19;
 const CHUNK: usize = 64 * 1024;
 const TAG: usize = 16;
 
-fn derive_key(password: &str, salt: &[u8]) -> Result<[u8; 32]> {
+fn derive_key(password: &str, salt: &[u8]) -> Result<Zeroizing<[u8; 32]>> {
     // 64 MiB, 3 passes: slow enough to hurt brute force, fast enough for a GUI.
     let params = Params::new(64 * 1024, 3, 1, Some(32)).map_err(|e| anyhow::anyhow!("{e}"))?;
-    let mut key = [0u8; 32];
+    let mut key = Zeroizing::new([0u8; 32]);
     Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
-        .hash_password_into(password.as_bytes(), salt, &mut key)
+        .hash_password_into(password.as_bytes(), salt, &mut *key)
         .map_err(|e| anyhow::anyhow!("key derivation failed: {e}"))?;
     Ok(key)
 }
@@ -43,7 +44,7 @@ impl<W: Write> EncryptWriter<W> {
         getrandom::fill(&mut salt).map_err(|e| anyhow::anyhow!("rng: {e}"))?;
         getrandom::fill(&mut nonce).map_err(|e| anyhow::anyhow!("rng: {e}"))?;
         let key = derive_key(password, &salt)?;
-        let cipher = XChaCha20Poly1305::new((&key).into());
+        let cipher = XChaCha20Poly1305::new((&*key).into());
         inner.write_all(MAGIC)?;
         inner.write_all(&salt)?;
         inner.write_all(&nonce)?;
@@ -97,6 +98,9 @@ pub struct DecryptReader<R: Read> {
     plain: Vec<u8>,
     pos: usize,
     done: bool,
+    /// Set by the first decryption error. After that every read fails the same way: a reader that already saw
+    /// damaged data must never look like a clean end of file, and must not be driven into a consumed decryptor.
+    failed: bool,
 }
 
 impl<R: Read> DecryptReader<R> {
@@ -107,7 +111,7 @@ impl<R: Read> DecryptReader<R> {
         inner.read_exact(&mut salt)?;
         inner.read_exact(&mut nonce)?;
         let key = derive_key(password, &salt)?;
-        let cipher = XChaCha20Poly1305::new((&key).into());
+        let cipher = XChaCha20Poly1305::new((&*key).into());
         let mut r = Self {
             inner,
             dec: Some(DecryptorBE32::from_aead(cipher, (&nonce).into())),
@@ -115,6 +119,7 @@ impl<R: Read> DecryptReader<R> {
             plain: Vec::new(),
             pos: 0,
             done: false,
+            failed: false,
         };
         // Decrypt the first chunk now so a wrong password fails with a clear error.
         if r.next_chunk().is_err() {
@@ -124,6 +129,14 @@ impl<R: Read> DecryptReader<R> {
     }
 
     fn next_chunk(&mut self) -> io::Result<()> {
+        let result = self.read_chunk();
+        if result.is_err() {
+            self.failed = true;
+        }
+        result
+    }
+
+    fn read_chunk(&mut self) -> io::Result<()> {
         let want = CHUNK + TAG;
         // Read up to want+1 bytes: if we get the extra byte, this chunk is not the last.
         let mut buf = std::mem::take(&mut self.carry);
@@ -152,6 +165,9 @@ impl<R: Read> DecryptReader<R> {
 
 impl<R: Read> Read for DecryptReader<R> {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if self.failed {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "decryption failed (wrong password or corrupted data)"));
+        }
         while self.pos >= self.plain.len() {
             if self.done {
                 return Ok(0);
@@ -206,5 +222,31 @@ mod tests {
         let mut r = DecryptReader::new(&ct[6..cut], "pw-for-tests").unwrap();
         let mut out = Vec::new();
         assert!(r.read_to_end(&mut out).is_err());
+    }
+
+    #[test]
+    fn a_reader_that_saw_damage_keeps_failing_and_never_panics_or_ends_cleanly() {
+        let mut w = EncryptWriter::new(Vec::new(), "pw-for-tests").unwrap();
+        w.write_all(&vec![9u8; 3 * CHUNK + 10]).unwrap();
+        let mut ct = w.finish().unwrap();
+        let last = ct.len() - 1;
+        ct[last] ^= 1; // damage the final chunk
+        let mut r = DecryptReader::new(&ct[6..], "pw-for-tests").unwrap();
+        let mut sink = vec![0u8; 4096];
+        let mut failed = false;
+        for _ in 0..3 * CHUNK {
+            match r.read(&mut sink) {
+                Ok(0) => panic!("damaged data must not look like a clean end of file"),
+                Ok(_) => {}
+                Err(_) => {
+                    failed = true;
+                    break;
+                }
+            }
+        }
+        assert!(failed, "the damaged chunk must be reported");
+        for _ in 0..3 {
+            assert!(r.read(&mut sink).is_err(), "later reads must fail the same way, not panic or return 0");
+        }
     }
 }

@@ -31,6 +31,15 @@ pub const HEADER: &str = "carryall.json";
 pub const MANIFEST: &str = "manifest.json";
 pub const APPS: &str = "apps.json";
 const FORMAT_VERSION: u32 = 2;
+/// Incremental backups only make sense to readers that understand `parents`; they carry this newer number so a
+/// reader that is too old can say so instead of quietly restoring part of the files.
+const INCREMENTAL_VERSION: u32 = 3;
+
+/// The header, app list and checksum list are loaded into memory. A damaged or hostile archive must not be
+/// able to make that unbounded, so anything larger than these limits is refused before it is read.
+const MAX_HEADER: u64 = 8 << 20;
+const MAX_APPS: u64 = 64 << 20;
+const MAX_MANIFEST: u64 = 1 << 30;
 
 // ---------------------------------------------------------------------------
 // Data types
@@ -56,6 +65,38 @@ pub struct Header {
     pub bytes: u64,
     #[serde(default)]
     pub has_apps: bool,
+    /// Random identifier of this very archive, so a later backup (or a restore) can tell it from any other file.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
+    /// Incremental backups only: how many earlier backups this one builds on in a row.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub depth: u32,
+    /// Incremental backups only: the earlier backups that hold the files that are not stored in this one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parents: Vec<ParentRef>,
+    /// Incremental backups only: how much is stored in this archive itself (`files` and `bytes` count everything
+    /// a restore will produce).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub stored_files: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub stored_bytes: u64,
+}
+
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
+}
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
+}
+
+/// An earlier backup that an incremental backup needs, found by its file name (next to the newer one) and
+/// recognised by its id.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct ParentRef {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub created_unix: u64,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -63,6 +104,13 @@ pub struct Entry {
     pub path: String,
     pub size: u64,
     pub sha256: String,
+    /// Modification time (seconds since 1970) when the file was backed up; the next incremental backup compares
+    /// size and time to see what changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mtime: Option<u64>,
+    /// Incremental backups: the id of the archive that holds this file's data (None = this archive).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stored_in: Option<String>,
 }
 
 /// Written last in every archive.
@@ -80,6 +128,8 @@ pub struct Manifest {
 pub struct Source {
     pub label: String,
     pub path: PathBuf,
+    /// Extra names to leave out of this folder only (on top of the exclusions for the whole backup).
+    pub excludes: Vec<String>,
 }
 
 /// One finished backup, as remembered in the app's history.
@@ -96,6 +146,9 @@ pub struct BackupRecord {
     pub last_verified_unix: Option<u64>,
     #[serde(default)]
     pub verify_ok: Option<bool>,
+    /// Built on an earlier backup: it only holds what changed, and needs the earlier ones to restore everything.
+    #[serde(default)]
+    pub incremental: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -114,6 +167,9 @@ pub struct BackupOptions {
     pub excludes: Vec<String>,
     /// Installed-app inventory to store in the archive (scan it first with `apps::scan`).
     pub apps: Option<crate::apps::Inventory>,
+    /// An earlier backup to build on: only files that are new or changed since then are stored. The same password
+    /// opens it (if it is encrypted). It must stay where it is: a restore needs it.
+    pub base: Option<PathBuf>,
 }
 
 pub struct RestoreOptions {
@@ -127,6 +183,9 @@ pub struct RestoreOptions {
     pub conflict: Conflict,
     /// Also write a readable list of the apps that were on the old computer (when the archive has one).
     pub save_app_list: bool,
+    /// Where to look for the earlier backups an incremental backup builds on, besides the folder it is in.
+    /// A folder is searched by file name; a file is tried directly.
+    pub bases: Vec<PathBuf>,
 }
 
 /// Result of a finished job.
@@ -263,7 +322,7 @@ fn standard_target(label: &str) -> Option<PathBuf> {
 pub fn standard_folders() -> Vec<Source> {
     STANDARD_LABELS
         .iter()
-        .filter_map(|l| standard_target(l).filter(|p| p.is_dir()).map(|path| Source { label: l.to_string(), path }))
+        .filter_map(|l| standard_target(l).filter(|p| p.is_dir()).map(|path| Source { label: l.to_string(), path, excludes: Vec::new() }))
         .collect()
 }
 
@@ -382,12 +441,81 @@ struct Planned {
     path: PathBuf,
     name: String,
     size: u64,
+    mtime: Option<u64>,
+    /// Incremental backups: the entry of the earlier backup that still describes this (unchanged) file.
+    keep: Option<Entry>,
+}
+
+fn mtime_secs(t: io::Result<SystemTime>) -> Option<u64> {
+    t.ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs())
+}
+
+fn new_id() -> Result<String> {
+    let mut b = [0u8; 16];
+    getrandom::fill(&mut b).map_err(|e| anyhow!("random numbers are not available: {e}"))?;
+    Ok(hex::encode(b))
+}
+
+/// A bare file name: no folders, no `..`, nothing that could point somewhere else.
+fn plain_file_name(n: &str) -> bool {
+    let mut c = Path::new(n).components();
+    !n.contains(['/', '\\']) && matches!((c.next(), c.next()), (Some(Component::Normal(x)), None) if x == std::ffi::OsStr::new(n))
+}
+
+fn dir_of(p: &Path) -> PathBuf {
+    fs::canonicalize(p.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."))).unwrap_or_default()
+}
+
+/// What an incremental backup knows about the backup it builds on.
+struct Base {
+    id: String,
+    name: String,
+    created_unix: u64,
+    depth: u32,
+    parents: Vec<ParentRef>,
+    entries: HashMap<String, Entry>,
+}
+
+fn load_base(path: &Path, password: Option<&str>, out: &Path, job: &Job) -> Result<Base> {
+    job.progress.set_item("Reading the previous backup");
+    job.log(format!("Building on the previous backup: {}", path.display()));
+    let h = read_header(path, password)?;
+    if h.id.is_empty() {
+        bail!("That backup was made by an older version of Carryall and cannot be built on. Make a new full backup first.");
+    }
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .filter(|n| plain_file_name(n))
+        .ok_or_else(|| anyhow!("The previous backup's file name is not usable."))?;
+    // The new archive is renamed into place when it is complete: it must never replace a backup it depends on.
+    let same_file = fs::canonicalize(path).ok().zip(fs::canonicalize(out).ok()).is_some_and(|(a, b)| a == b);
+    let replaces_parent = out.file_name().is_some_and(|on| h.parents.iter().any(|x| std::ffi::OsStr::new(&x.name) == on)) && dir_of(path) == dir_of(out);
+    if same_file || replaces_parent {
+        bail!("Save the incremental backup under a new name: it would replace an earlier backup that it needs.");
+    }
+    let m = read_manifest(path, password)?;
+    let entries = m.entries.into_iter().map(|e| (e.path.clone(), e)).collect();
+    Ok(Base { id: h.id, name, created_unix: h.created_unix, depth: h.depth, parents: h.parents, entries })
 }
 
 pub fn backup(opts: &BackupOptions, job: &Job) -> Result<Report> {
     let p = &job.progress;
+    p.set_phase(Phase::Preparing);
+    let base = match &opts.base {
+        Some(b) => Some(load_base(b, opts.password.as_deref(), &opts.out, job)?),
+        None => None,
+    };
     p.set_phase(Phase::Scanning);
     let ex = Excludes::new(&opts.excludes);
+    let partial = {
+        let mut o = opts.out.clone().into_os_string();
+        o.push(".partial");
+        PathBuf::from(o)
+    };
+    // The archive being written must never end up inside itself (when it is saved in a folder being backed up).
+    let own_names: Vec<std::ffi::OsString> = [&opts.out, &partial].iter().filter_map(|p| p.file_name().map(|n| n.to_os_string())).collect();
+    let own_files: Vec<PathBuf> = [&opts.out, &partial].iter().filter_map(|p| fs::canonicalize(p).ok()).collect();
     let mut plan: Vec<Planned> = Vec::new();
     let mut labels: Vec<LabelInfo> = Vec::new();
     let mut warnings = 0usize;
@@ -397,7 +525,14 @@ pub fn backup(opts: &BackupOptions, job: &Job) -> Result<Report> {
     for src in &opts.sources {
         job.log(format!("Scanning {} ({})", src.label, src.path.display()));
         let mut info = LabelInfo { name: src.label.clone(), ..Default::default() };
-        for ent in walk(&src.path, &ex) {
+        let own_ex;
+        let ex_src = if src.excludes.is_empty() {
+            &ex
+        } else {
+            own_ex = Excludes::new(&opts.excludes.iter().chain(&src.excludes).cloned().collect::<Vec<_>>());
+            &own_ex
+        };
+        for ent in walk(&src.path, ex_src) {
             job.check()?;
             let ent = match ent {
                 Ok(e) => e,
@@ -420,17 +555,22 @@ pub fn backup(opts: &BackupOptions, job: &Job) -> Result<Report> {
             if !ft.is_file() {
                 continue; // folders are recreated implicitly
             }
+            if own_names.iter().any(|n| n == ent.file_name()) && fs::canonicalize(ent.path()).is_ok_and(|c| own_files.contains(&c)) {
+                continue;
+            }
             let rel = ent.path().strip_prefix(&src.path)?;
             let mut name = src.label.clone();
             for c in rel.components() {
                 name.push('/');
                 name.push_str(&c.as_os_str().to_string_lossy());
             }
-            let size = ent.metadata().map(|m| m.len()).unwrap_or(0);
+            let md = ent.metadata().ok();
+            let size = md.as_ref().map(|m| m.len()).unwrap_or(0);
+            let mtime = md.as_ref().and_then(|m| mtime_secs(m.modified()));
             info.files += 1;
             info.bytes += size;
             total += size;
-            plan.push(Planned { path: ent.path().to_path_buf(), name, size });
+            plan.push(Planned { path: ent.path().to_path_buf(), name, size, mtime, keep: None });
             if plan.len() % 500 == 0 {
                 p.set_totals(plan.len() as u64, total);
                 p.set_item(&plan.last().unwrap().name);
@@ -444,8 +584,38 @@ pub fn backup(opts: &BackupOptions, job: &Job) -> Result<Report> {
     }
     job.log(format!("Found {} files ({})", plan.len(), human(total)));
 
+    // Incremental: a file whose size and modification time are what the previous backup recorded is not read or
+    // stored again; its entry is carried over, pointing at the archive that holds it.
+    let (mut kept, mut kept_bytes, mut removed) = (0u64, 0u64, 0usize);
+    let mut parents: Vec<ParentRef> = Vec::new();
+    if let Some(b) = &base {
+        p.set_item("Comparing with the previous backup");
+        for f in plan.iter_mut() {
+            let Some(old) = b.entries.get(&f.name) else { continue };
+            if old.size == f.size && f.mtime.is_some() && old.mtime == f.mtime {
+                let holder = old.stored_in.clone().unwrap_or_else(|| b.id.clone());
+                f.keep = Some(Entry { path: f.name.clone(), size: old.size, sha256: old.sha256.clone(), mtime: old.mtime, stored_in: Some(holder) });
+                kept += 1;
+                kept_bytes += f.size;
+            }
+        }
+        let names: HashSet<&str> = plan.iter().map(|f| f.name.as_str()).collect();
+        removed = b.entries.keys().filter(|k| !names.contains(k.as_str())).count();
+        for f in &plan {
+            let Some(holder) = f.keep.as_ref().and_then(|k| k.stored_in.as_deref()) else { continue };
+            if parents.iter().any(|x| x.id == holder) {
+                continue;
+            }
+            let found = if holder == b.id { Some(ParentRef { id: b.id.clone(), name: b.name.clone(), created_unix: b.created_unix }) } else { b.parents.iter().find(|x| x.id == holder).cloned() };
+            parents.push(found.ok_or_else(|| anyhow!("The previous backup refers to an earlier backup that it does not describe. Make a new full backup."))?);
+        }
+        p.set_totals(plan.len() as u64 - kept, total - kept_bytes);
+        job.log(format!("{} files are unchanged and stay in earlier backups; {} are new or changed ({})", kept, plan.len() as u64 - kept, human(total - kept_bytes)));
+    }
+    let incremental = !parents.is_empty();
+
     let header = Header {
-        version: FORMAT_VERSION,
+        version: if incremental { INCREMENTAL_VERSION } else { FORMAT_VERSION },
         created_unix: now_unix(),
         source_os: os_name(),
         hostname: host(),
@@ -454,10 +624,17 @@ pub fn backup(opts: &BackupOptions, job: &Job) -> Result<Report> {
         files: plan.len() as u64,
         bytes: total,
         has_apps: opts.apps.is_some(),
+        id: new_id()?,
+        depth: if incremental { base.as_ref().map_or(0, |b| b.depth + 1) } else { 0 },
+        parents,
+        stored_files: if incremental { plan.len() as u64 - kept } else { 0 },
+        stored_bytes: if incremental { total - kept_bytes } else { 0 },
     };
 
     p.set_phase(Phase::Archiving);
-    let file = BufWriter::with_capacity(1 << 20, File::create(&opts.out).with_context(|| format!("creating {}", opts.out.display()))?);
+    // Written under a temporary name and renamed when complete, so a failed or cancelled backup never destroys an
+    // earlier archive at the same path. Created private (0600 on Unix): an archive holds personal files.
+    let file = BufWriter::with_capacity(1 << 20, create_new_file(&partial, 0o600).with_context(|| format!("creating {}", opts.out.display()))?);
     let result = match opts.password.as_deref() {
         Some(pw) => crypto::EncryptWriter::new(file, pw).and_then(|w| {
             let (w, m, warn) = write_archive(w, &header, opts.apps.as_ref(), &plan, opts.level, job)?;
@@ -472,10 +649,14 @@ pub fn backup(opts: &BackupOptions, job: &Job) -> Result<Report> {
     let (manifest, write_warnings) = match result {
         Ok(v) => v,
         Err(e) => {
-            let _ = fs::remove_file(&opts.out); // never leave a half-written archive behind
+            let _ = fs::remove_file(&partial); // never leave a half-written archive behind
             return Err(e);
         }
     };
+    if let Err(e) = fs::rename(&partial, &opts.out) {
+        let _ = fs::remove_file(&partial);
+        return Err(anyhow!(e).context(format!("saving {}", opts.out.display())));
+    }
     warnings += write_warnings;
 
     let archive_bytes = fs::metadata(&opts.out).map(|m| m.len()).unwrap_or(0);
@@ -489,13 +670,24 @@ pub fn backup(opts: &BackupOptions, job: &Job) -> Result<Report> {
         labels: labels.iter().map(|l| l.name.clone()).collect(),
         last_verified_unix: None,
         verify_ok: None,
+        incremental,
     };
-    let mut message = format!(
-        "{} files ({}) saved as a {} archive.",
-        fmt_int(record.files),
-        human(total),
-        human(archive_bytes)
-    );
+    let mut message = if incremental {
+        format!(
+            "{} files ({}) are covered. {} new or changed ({}) were saved as a {} archive; {} unchanged files stay in the earlier backups this one builds on.",
+            fmt_int(record.files),
+            human(total),
+            fmt_int(header.stored_files),
+            human(header.stored_bytes),
+            human(archive_bytes),
+            fmt_int(kept)
+        )
+    } else {
+        format!("{} files ({}) saved as a {} archive.", fmt_int(record.files), human(total), human(archive_bytes))
+    };
+    if removed > 0 {
+        message.push_str(&format!(" {} files from the previous backup are no longer included (deleted, or folders no longer selected).", fmt_int(removed as u64)));
+    }
     if warnings > 0 {
         message.push_str(&format!(" {warnings} item(s) were skipped. See details."));
     }
@@ -555,10 +747,10 @@ impl<R: Read> Read for Hashing<'_, R> {
     }
 }
 
-fn data_header(size: u64, mtime: Option<u64>) -> tar::Header {
+fn data_header(size: u64, mtime: Option<u64>, mode: u32) -> tar::Header {
     let mut h = tar::Header::new_gnu();
     h.set_size(size);
-    h.set_mode(0o644);
+    h.set_mode(mode & 0o777);
     h.set_mtime(mtime.unwrap_or_else(now_unix));
     h.set_cksum();
     h
@@ -572,16 +764,20 @@ fn write_archive<W: Write>(sink: W, header: &Header, apps: Option<&crate::apps::
     let mut tar = tar::Builder::new(enc);
 
     let json = serde_json::to_vec_pretty(header)?;
-    tar.append_data(&mut data_header(json.len() as u64, None), HEADER, json.as_slice())?;
+    tar.append_data(&mut data_header(json.len() as u64, None, 0o644), HEADER, json.as_slice())?;
     if let Some(inv) = apps {
         let json = serde_json::to_vec(inv)?;
-        tar.append_data(&mut data_header(json.len() as u64, None), APPS, json.as_slice())?;
+        tar.append_data(&mut data_header(json.len() as u64, None, 0o644), APPS, json.as_slice())?;
     }
 
     let mut entries = Vec::with_capacity(plan.len());
     let mut warnings = 0usize;
     for f in plan {
         job.check()?;
+        if let Some(k) = &f.keep {
+            entries.push(k.clone()); // unchanged since the previous backup: nothing to read or store
+            continue;
+        }
         p.set_item(&f.name);
         let file = match File::open(&f.path) {
             Ok(file) => file,
@@ -593,12 +789,8 @@ fn write_archive<W: Write>(sink: W, header: &Header, apps: Option<&crate::apps::
                 continue;
             }
         };
-        let mtime = file
-            .metadata()
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_secs());
+        let mode = file.metadata().map(|m| unix_mode(&m)).unwrap_or(0o644);
+        let mtime = file.metadata().ok().and_then(|m| mtime_secs(m.modified()));
         let mut hasher = Sha256::new();
         let (mut got, mut err) = (0u64, None);
         {
@@ -606,7 +798,7 @@ fn write_archive<W: Write>(sink: W, header: &Header, apps: Option<&crate::apps::
             // Exactly `size` bytes: truncated if the file grew, zero-padded if it shrank.
             let exact = lenient.take(f.size).chain(io::repeat(0)).take(f.size);
             let data = Hashing { inner: exact, hasher: &mut hasher, progress: p };
-            tar.append_data(&mut data_header(f.size, mtime), &f.name, data)?;
+            tar.append_data(&mut data_header(f.size, mtime, mode), &f.name, data)?;
         }
         if let Some(e) = err {
             warnings += 1;
@@ -615,7 +807,7 @@ fn write_archive<W: Write>(sink: W, header: &Header, apps: Option<&crate::apps::
             warnings += 1;
             job.log(format!("{} shrank while it was being backed up; the copy may be incomplete", f.path.display()));
         }
-        entries.push(Entry { path: f.name.clone(), size: f.size, sha256: hex::encode(hasher.finalize()) });
+        entries.push(Entry { path: f.name.clone(), size: f.size, sha256: hex::encode(hasher.finalize()), mtime, stored_in: None });
         p.file_done();
     }
 
@@ -630,7 +822,7 @@ fn write_archive<W: Write>(sink: W, header: &Header, apps: Option<&crate::apps::
         entries,
     };
     let json = serde_json::to_vec_pretty(&manifest)?;
-    tar.append_data(&mut data_header(json.len() as u64, None), MANIFEST, json.as_slice())?;
+    tar.append_data(&mut data_header(json.len() as u64, None, 0o644), MANIFEST, json.as_slice())?;
     let w = tar.into_inner()?.finish()?;
     Ok((w, manifest, warnings))
 }
@@ -664,6 +856,86 @@ fn entry_name(e: &tar::Entry<'_, Box<dyn Read>>) -> Result<String> {
     Ok(e.path()?.to_string_lossy().replace('\\', "/"))
 }
 
+/// Read a small metadata entry (header, app list, checksum list) into memory, refusing absurd sizes.
+fn read_meta(e: &mut tar::Entry<'_, Box<dyn Read>>, limit: u64, what: &str) -> Result<Vec<u8>> {
+    let size = e.header().size()?;
+    if size > limit {
+        bail!("The {what} in this archive claims to be {}, which is not plausible. The archive is damaged or not trustworthy.", human(size));
+    }
+    let mut b = Vec::with_capacity(size.min(1 << 20) as usize);
+    e.read_to_end(&mut b)?;
+    Ok(b)
+}
+
+/// Split an entry name into `Label/dir/file` parts, or None if anything in it could point outside the
+/// destination (empty, `.`, `..`, drive prefixes) or if it is not inside a labelled folder at all.
+fn safe_parts(name: &str) -> Option<Vec<&str>> {
+    let parts: Vec<&str> = name.split('/').collect();
+    if parts.len() < 2 {
+        return None;
+    }
+    for part in &parts {
+        if part.is_empty() || *part == "." || *part == ".." {
+            return None;
+        }
+        // After making the name legal for this OS it must be exactly one ordinary path component.
+        let (legal, _) = sanitize(part);
+        let mut comps = Path::new(&legal).components();
+        if !matches!((comps.next(), comps.next()), (Some(Component::Normal(_)), None)) {
+            return None;
+        }
+    }
+    Some(parts)
+}
+
+/// Where two names that differ only by case are the same file (Windows, macOS), compare them lower-cased.
+fn collision_key(p: &Path) -> String {
+    let s = p.to_string_lossy();
+    if cfg!(any(windows, target_os = "macos")) { s.to_lowercase() } else { s.into_owned() }
+}
+
+fn unix_mode(m: &fs::Metadata) -> u32 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        m.permissions().mode() & 0o777
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = m;
+        0o644
+    }
+}
+
+/// Create a brand-new file (never follows a link planted at `path`). On Unix the file is created with `mode`
+/// (before the umask is applied), so a private file is never readable by others, not even briefly.
+fn create_new_file(path: &Path, mode: u32) -> io::Result<File> {
+    let open = || {
+        let mut o = fs::OpenOptions::new();
+        o.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            o.mode(mode & 0o777);
+        }
+        #[cfg(not(unix))]
+        let _ = mode;
+        o.open(path)
+    };
+    match open() {
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            fs::remove_file(path)?; // removes a leftover file or a link itself, never what a link points to
+            open()
+        }
+        r => r,
+    }
+}
+
+/// The scratch file used while writing `target`; it is renamed into place only when complete.
+fn partial_path(target: &Path) -> PathBuf {
+    target.with_file_name(".carryall-partial")
+}
+
 /// Quick preview: reads only the first entry. Falls back to scanning the
 /// whole archive for format-1 archives that have no header.
 pub fn read_header(archive: &Path, password: Option<&str>) -> Result<Header> {
@@ -673,9 +945,10 @@ pub fn read_header(archive: &Path, password: Option<&str>) -> Result<Header> {
         if let Some(first) = entries.next() {
             let mut first = first.map_err(|_| anyhow!("This is not a Carryall archive."))?;
             if entry_name(&first)? == HEADER {
-                let mut buf = Vec::new();
-                first.read_to_end(&mut buf)?;
-                return serde_json::from_slice(&buf).map_err(|_| anyhow!("The archive header is damaged."));
+                let buf = read_meta(&mut first, MAX_HEADER, "header")?;
+                let h: Header = serde_json::from_slice(&buf).map_err(|_| anyhow!("The archive header is damaged."))?;
+                check_version(&h)?;
+                return Ok(h);
             }
         }
     }
@@ -702,7 +975,86 @@ pub fn read_header(archive: &Path, password: Option<&str>) -> Result<Header> {
         bytes: m.entries.iter().map(|e| e.size).sum(),
         labels,
         has_apps: false,
+        ..Default::default()
     })
+}
+
+fn check_version(h: &Header) -> Result<()> {
+    if h.version > INCREMENTAL_VERSION {
+        bail!("This backup was made by a newer version of Carryall. Update Carryall to open it.");
+    }
+    Ok(())
+}
+
+/// An earlier backup that an incremental backup needs, and where it was found.
+#[derive(Clone, Debug)]
+pub struct ParentStatus {
+    pub parent: ParentRef,
+    pub found: Option<PathBuf>,
+}
+
+/// Look for the earlier backups in `parents`: next to `archive`, then in `extra` (folders are searched by file
+/// name, files are tried directly). A file only counts if its id is the expected one.
+pub fn find_parents(archive: &Path, parents: &[ParentRef], extra: &[PathBuf], password: Option<&str>) -> Result<Vec<ParentStatus>> {
+    let here = archive.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let mut out = Vec::new();
+    for par in parents {
+        let mut found = None;
+        if plain_file_name(&par.name) {
+            let mut candidates = vec![here.join(&par.name)];
+            for x in extra {
+                candidates.push(if x.is_dir() { x.join(&par.name) } else { x.clone() });
+            }
+            for c in candidates {
+                if !c.is_file() {
+                    continue;
+                }
+                match read_header(&c, password) {
+                    Ok(h) if h.id == par.id => {
+                        found = Some(c);
+                        break;
+                    }
+                    Ok(_) => {}
+                    // A wrong password must be reported as one, not as "not found".
+                    Err(e) if is_encrypted(&c) => return Err(e.context(format!("opening {}", c.display()))),
+                    Err(_) => {}
+                }
+            }
+        }
+        out.push(ParentStatus { parent: par.clone(), found });
+    }
+    Ok(out)
+}
+
+fn missing_parents_error(st: &[ParentStatus]) -> anyhow::Error {
+    let names: Vec<String> = st.iter().filter(|s| s.found.is_none()).map(|s| format!("{} (made {})", s.parent.name, date_utc(s.parent.created_unix))).collect();
+    anyhow!(
+        "This is an incremental backup: it only holds what changed, and it also needs {} earlier {}: {}. Put {} in the same folder as this file (or choose their folder), then try again.",
+        names.len(),
+        if names.len() == 1 { "backup" } else { "backups" },
+        names.join(", "),
+        if names.len() == 1 { "it" } else { "them" }
+    )
+}
+
+/// `20261220T174200Z`: a sortable, file-name-safe UTC time stamp.
+pub fn stamp_utc(unix: u64) -> String {
+    let sec = unix % 86_400;
+    format!("{}T{:02}{:02}{:02}Z", date_utc(unix).replace('-', ""), sec / 3600, sec % 3600 / 60, sec % 60)
+}
+
+/// `2026-12-20` for a Unix time (UTC), without a date library.
+fn date_utc(unix: u64) -> String {
+    let z = (unix / 86_400) as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}")
 }
 
 /// The app inventory stored in an archive, if it has one. Reads only the first entries.
@@ -711,8 +1063,7 @@ pub fn read_apps(archive: &Path, password: Option<&str>) -> Result<Option<crate:
     for e in ar.entries()?.take(3) {
         let mut e = e?;
         if entry_name(&e)? == APPS {
-            let mut buf = Vec::new();
-            e.read_to_end(&mut buf)?;
+            let buf = read_meta(&mut e, MAX_APPS, "app list")?;
             return Ok(Some(serde_json::from_slice(&buf).map_err(|_| anyhow!("The app list in this archive is damaged."))?));
         }
     }
@@ -724,8 +1075,7 @@ pub fn read_manifest(archive: &Path, password: Option<&str>) -> Result<Manifest>
     for e in ar.entries()? {
         let mut e = e?;
         if entry_name(&e)? == MANIFEST {
-            let mut buf = Vec::new();
-            e.read_to_end(&mut buf)?;
+            let buf = read_meta(&mut e, MAX_MANIFEST, "checksum list")?;
             return Ok(serde_json::from_slice(&buf)?);
         }
     }
@@ -792,132 +1142,237 @@ pub fn write_app_list(dir: &Path, inv: &crate::apps::Inventory, conflict: Confli
     Ok(Some(target))
 }
 
-pub fn restore(o: &RestoreOptions, job: &Job) -> Result<Report> {
-    let p = &job.progress;
-    p.set_phase(Phase::Preparing);
-    p.set_item("Opening archive");
-    let mut ar = open_tar(&o.archive, o.password.as_deref())?;
-    let wanted: Option<HashSet<&str>> = o.labels.as_ref().map(|l| l.iter().map(|s| s.as_str()).collect());
+/// The state of one restore: the files written so far and what happened to the ones that were not.
+struct Restorer<'a> {
+    o: &'a RestoreOptions,
+    job: &'a Job,
+    wanted: Option<HashSet<&'a str>>,
+    written: Vec<(String, String)>,
+    skipped_names: HashSet<String>,
+    renamed: usize,
+    kept_both: usize,
+    skipped_existing: usize,
+    non_files: usize,
+    written_here: HashSet<String>,
+    buf: Vec<u8>,
+}
 
-    let mut manifest: Option<Manifest> = None;
-    let mut apps_json: Option<Vec<u8>> = None;
-    let mut written: Vec<(String, String)> = Vec::new();
-    let mut skipped_names: HashSet<String> = HashSet::new();
-    let (mut renamed, mut kept_both, mut skipped_existing) = (0usize, 0usize, 0usize);
-    let mut buf = vec![0u8; 256 * 1024];
-
-    p.set_phase(Phase::Restoring);
-    for e in ar.entries()? {
-        let mut e = e?;
-        let name = entry_name(&e)?;
-        if name == HEADER {
-            let mut b = Vec::new();
-            e.read_to_end(&mut b)?;
-            if let Ok(h) = serde_json::from_slice::<Header>(&b) {
-                let sel = h.labels.iter().filter(|l| wanted.as_ref().is_none_or(|w| w.contains(l.name.as_str())));
-                let (files, bytes) = sel.fold((0, 0), |a, l| (a.0 + l.files, a.1 + l.bytes));
-                p.set_totals(files, bytes);
-                job.log(format!("Archive from {} ({}), restoring on {}", h.hostname, h.source_os, os_name()));
+impl Restorer<'_> {
+    /// Restore one archive entry. Folders are recreated implicitly; links and special files are never restored.
+    fn file(&mut self, e: &mut tar::Entry<'_, Box<dyn Read>>, name: &str) -> Result<()> {
+        let (o, job) = (self.o, self.job);
+        let p = &job.progress;
+        let et = e.header().entry_type();
+        if et.is_dir() {
+            return Ok(());
+        }
+        if !et.is_file() {
+            self.non_files += 1;
+            if self.non_files <= 20 {
+                job.log(format!("Skipped {name}: links and special files are never restored"));
             }
-            continue;
+            return Ok(());
         }
-        if name == APPS {
-            // metadata, not a user file; kept to write the readable app list afterwards (see `read_apps`)
-            let mut b = Vec::new();
-            e.read_to_end(&mut b)?;
-            apps_json = Some(b);
-            continue;
-        }
-        if name == MANIFEST {
-            let mut b = Vec::new();
-            e.read_to_end(&mut b)?;
-            manifest = Some(serde_json::from_slice(&b).context("checksum list is damaged")?);
-            continue;
-        }
-        let mut parts = name.split('/');
-        let label = parts.next().unwrap_or("");
-        if wanted.as_ref().is_some_and(|w| !w.contains(label)) {
-            continue; // tar skips the unread data for us
+        let Some(parts) = safe_parts(name) else {
+            bail!("Unsafe path in archive, refusing to continue: {name}");
+        };
+        let label = parts[0];
+        if self.wanted.as_ref().is_some_and(|w| !w.contains(label)) {
+            return Ok(()); // tar skips the unread data for us
         }
         job.check()?;
-        p.set_item(&name);
+        p.set_item(name);
         let size = e.header().size().unwrap_or(0);
+        let mode = e.header().mode().unwrap_or(0o644);
 
-        // Build the target, rejecting anything that could escape the destination.
-        let base = if o.standard { standard_target(label) } else { None }.unwrap_or_else(|| o.dest.join(label));
-        let mut target = base;
+        // Build the target. Every component, the label included, was checked by `safe_parts` and is made
+        // legal for this OS here, so nothing in an archive can point outside the destination.
         let mut was_renamed = false;
-        for part in parts {
-            if part.is_empty() || part == "." || part == ".." || Path::new(part).components().any(|c| !matches!(c, Component::Normal(_))) {
-                bail!("Unsafe path in archive, refusing to continue: {name}");
+        let mut target = match if o.standard { standard_target(label) } else { None } {
+            Some(t) => t,
+            None => {
+                let (s, ch) = sanitize(label);
+                was_renamed |= ch;
+                o.dest.join(s)
             }
+        };
+        for part in &parts[1..] {
             let (s, ch) = sanitize(part);
             was_renamed |= ch;
             target.push(s);
         }
         if was_renamed {
-            renamed += 1;
+            self.renamed += 1;
         }
-        if target.exists() {
+        // A file this very restore already wrote (two entries with one name, or names that become equal on
+        // this OS) is never overwritten, whatever the conflict mode: that would silently lose data.
+        if self.written_here.contains(&collision_key(&target)) {
+            target = unique_path(&target);
+            self.kept_both += 1;
+        } else if target.exists() {
             match o.conflict {
                 Conflict::Overwrite => {}
                 Conflict::Skip => {
-                    skipped_existing += 1;
-                    skipped_names.insert(name);
+                    self.skipped_existing += 1;
+                    self.skipped_names.insert(name.to_string());
                     p.add_bytes(size);
                     p.file_done();
-                    continue;
+                    return Ok(());
                 }
                 Conflict::KeepBoth => {
                     target = unique_path(&target);
-                    kept_both += 1;
+                    self.kept_both += 1;
                 }
             }
         }
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
         }
-        let mut out = BufWriter::with_capacity(256 * 1024, File::create(&target).with_context(|| format!("writing {}", target.display()))?);
+        // Write next to the target and rename into place when complete: an interrupted restore never leaves
+        // half a file under its real name, and renaming replaces a link instead of writing through it.
+        let tmp = partial_path(&target);
         let mut hasher = Sha256::new();
-        loop {
-            let n = e.read(&mut buf)?;
-            if n == 0 {
-                break;
+        let buf = &mut self.buf;
+        let copied = (|| -> Result<()> {
+            let file = create_new_file(&tmp, mode).with_context(|| format!("writing {}", target.display()))?;
+            let mut out = BufWriter::with_capacity(256 * 1024, file);
+            loop {
+                let n = e.read(buf)?;
+                if n == 0 {
+                    break;
+                }
+                hasher.update(&buf[..n]);
+                out.write_all(&buf[..n])?;
+                p.add_bytes(n as u64);
             }
-            hasher.update(&buf[..n]);
-            out.write_all(&buf[..n])?;
-            p.add_bytes(n as u64);
-        }
-        out.flush()?;
-        drop(out);
-        if let Ok(secs) = e.header().mtime() {
-            if let Ok(f) = File::options().write(true).open(&target) {
-                let _ = f.set_modified(UNIX_EPOCH + std::time::Duration::from_secs(secs));
+            let file = out.into_inner().map_err(|e| e.into_error())?;
+            if let Ok(secs) = e.header().mtime() {
+                let _ = file.set_modified(UNIX_EPOCH + std::time::Duration::from_secs(secs));
             }
+            drop(file);
+            fs::rename(&tmp, &target).with_context(|| format!("writing {}", target.display()))?;
+            Ok(())
+        })();
+        if let Err(err) = copied {
+            let _ = fs::remove_file(&tmp);
+            return Err(err);
         }
-        written.push((name, hex::encode(hasher.finalize())));
+        self.written_here.insert(collision_key(&target));
+        self.written.push((name.to_string(), hex::encode(hasher.finalize())));
         p.file_done();
+        Ok(())
+    }
+}
+
+pub fn restore(o: &RestoreOptions, job: &Job) -> Result<Report> {
+    let p = &job.progress;
+    p.set_phase(Phase::Preparing);
+    p.set_item("Opening archive");
+    let mut ar = open_tar(&o.archive, o.password.as_deref())?;
+    let mut r = Restorer {
+        o,
+        job,
+        wanted: o.labels.as_ref().map(|l| l.iter().map(|s| s.as_str()).collect()),
+        written: Vec::new(),
+        skipped_names: HashSet::new(),
+        renamed: 0,
+        kept_both: 0,
+        skipped_existing: 0,
+        non_files: 0,
+        written_here: HashSet::new(),
+        buf: vec![0u8; 256 * 1024],
+    };
+    let mut manifest: Option<Manifest> = None;
+    let mut apps_json: Option<Vec<u8>> = None;
+    let mut earlier: Vec<ParentStatus> = Vec::new();
+
+    p.set_phase(Phase::Restoring);
+    for e in ar.entries()? {
+        let mut e = e?;
+        let name = entry_name(&e)?;
+        if name == HEADER {
+            let b = read_meta(&mut e, MAX_HEADER, "header")?;
+            if let Ok(h) = serde_json::from_slice::<Header>(&b) {
+                check_version(&h)?;
+                let sel = h.labels.iter().filter(|l| r.wanted.as_ref().is_none_or(|w| w.contains(l.name.as_str())));
+                let (files, bytes) = sel.fold((0, 0), |a, l| (a.0 + l.files, a.1 + l.bytes));
+                p.set_totals(files, bytes);
+                job.log(format!("Archive from {} ({}), restoring on {}", h.hostname, h.source_os, os_name()));
+                if !h.parents.is_empty() {
+                    // An incremental backup: find everything it builds on before anything is written.
+                    p.set_item("Looking for the earlier backups");
+                    earlier = find_parents(&o.archive, &h.parents, &o.bases, o.password.as_deref())?;
+                    if earlier.iter().any(|s| s.found.is_none()) {
+                        return Err(missing_parents_error(&earlier));
+                    }
+                    job.log(format!("This backup builds on {} earlier backup(s); all were found", earlier.len()));
+                }
+            }
+            continue;
+        }
+        if name == APPS {
+            // metadata, not a user file; kept to write the readable app list afterwards (see `read_apps`)
+            apps_json = Some(read_meta(&mut e, MAX_APPS, "app list")?);
+            continue;
+        }
+        if name == MANIFEST {
+            let b = read_meta(&mut e, MAX_MANIFEST, "checksum list")?;
+            manifest = Some(serde_json::from_slice(&b).context("checksum list is damaged")?);
+            continue;
+        }
+        r.file(&mut e, &name)?;
+    }
+    drop(ar);
+    let manifest = manifest.ok_or_else(|| anyhow!("The archive ended early (it may be truncated). Restored files could not be verified."))?;
+
+    // The files that the checksum list says live in earlier backups, per backup.
+    let mut needed: HashMap<&str, HashSet<&str>> = HashMap::new();
+    for e in manifest.entries.iter().filter(|e| e.stored_in.is_some()) {
+        if r.wanted.as_ref().is_some_and(|w| !w.contains(e.path.split('/').next().unwrap_or(""))) {
+            continue;
+        }
+        needed.entry(e.stored_in.as_deref().unwrap_or_default()).or_default().insert(e.path.as_str());
+    }
+    if let Some(unknown) = needed.keys().find(|id| !earlier.iter().any(|s| s.parent.id == **id)) {
+        bail!("The checksum list refers to an earlier backup ({unknown}) that this archive does not list. The archive is damaged.");
+    }
+    let from_this_archive = r.written.len();
+    for st in &earlier {
+        let (Some(paths), Some(file)) = (needed.get(st.parent.id.as_str()), st.found.as_ref()) else { continue };
+        job.log(format!("Restoring {} file(s) from {}", paths.len(), st.parent.name));
+        p.set_item(&st.parent.name);
+        let mut par = open_tar(file, o.password.as_deref())?;
+        for e in par.entries()? {
+            let mut e = e?;
+            let name = entry_name(&e)?;
+            if paths.contains(name.as_str()) {
+                r.file(&mut e, &name)?;
+            }
+        }
+    }
+    let from_earlier = r.written.len() - from_this_archive;
+    if r.non_files > 20 {
+        job.log(format!("... and {} more links or special files were skipped", r.non_files - 20));
     }
 
     p.set_phase(Phase::Finalizing);
     p.set_item("Checking checksums");
-    let manifest = manifest.ok_or_else(|| anyhow!("The archive ended early (it may be truncated). Restored files could not be verified."))?;
     let expected: HashMap<&str, &Entry> = manifest.entries.iter().map(|e| (e.path.as_str(), e)).collect();
     let mut bad = Vec::new();
     let mut unlisted = 0usize;
-    for (name, sha) in &written {
+    for (name, sha) in &r.written {
         match expected.get(name.as_str()) {
             Some(e) if e.sha256 == *sha => {}
             Some(_) => bad.push(name.clone()),
             None => unlisted += 1,
         }
     }
-    let restored: HashSet<&str> = written.iter().map(|(n, _)| n.as_str()).collect();
+    let restored: HashSet<&str> = r.written.iter().map(|(n, _)| n.as_str()).collect();
     let missing = manifest
         .entries
         .iter()
-        .filter(|e| wanted.as_ref().is_none_or(|w| w.contains(e.path.split('/').next().unwrap_or(""))))
-        .filter(|e| !restored.contains(e.path.as_str()) && !skipped_names.contains(&e.path))
+        .filter(|e| r.wanted.as_ref().is_none_or(|w| w.contains(e.path.split('/').next().unwrap_or(""))))
+        .filter(|e| !restored.contains(e.path.as_str()) && !r.skipped_names.contains(&e.path))
         .count();
     for b in &bad {
         job.log(format!("Checksum mismatch: {b}"));
@@ -929,16 +1384,19 @@ pub fn restore(o: &RestoreOptions, job: &Job) -> Result<Report> {
         bail!("{missing} file(s) listed in the archive were missing from it. The archive may be damaged.");
     }
 
-    let mut message = format!("{} files restored and verified.", fmt_int(written.len() as u64));
+    let mut message = format!("{} files restored and verified.", fmt_int(r.written.len() as u64));
     let mut notes = Vec::new();
-    if skipped_existing > 0 {
-        notes.push(format!("{skipped_existing} already existed and were skipped"));
+    if from_earlier > 0 {
+        notes.push(format!("{from_earlier} of them came from earlier backups"));
     }
-    if kept_both > 0 {
-        notes.push(format!("{kept_both} were saved with a new name next to existing files"));
+    if r.skipped_existing > 0 {
+        notes.push(format!("{} already existed and were skipped", r.skipped_existing));
     }
-    if renamed > 0 {
-        notes.push(format!("{renamed} were renamed to be valid on {}", os_name()));
+    if r.kept_both > 0 {
+        notes.push(format!("{} were saved with a new name next to existing files", r.kept_both));
+    }
+    if r.renamed > 0 {
+        notes.push(format!("{} were renamed to be valid on {}", r.renamed, os_name()));
     }
     if unlisted > 0 {
         notes.push(format!("{unlisted} were not in the checksum list"));
@@ -980,23 +1438,37 @@ pub fn restore(o: &RestoreOptions, job: &Job) -> Result<Report> {
 // ---------------------------------------------------------------------------
 
 /// Check an archive end to end without extracting anything.
+#[cfg(test)]
 pub fn verify(archive: &Path, password: Option<&str>, job: &Job) -> Result<Report> {
+    verify_with(archive, password, &[], job)
+}
+
+/// Like `verify`; `bases` says where to look for the earlier backups an incremental backup builds on (besides its
+/// own folder). Those are checked too: a backup is only healthy if everything it needs is.
+pub fn verify_with(archive: &Path, password: Option<&str>, bases: &[PathBuf], job: &Job) -> Result<Report> {
     let p = &job.progress;
     p.set_phase(Phase::Preparing);
     let mut ar = open_tar(archive, password)?;
     p.set_phase(Phase::Verifying);
     let mut seen: Vec<(String, String)> = Vec::new();
     let mut manifest: Option<Manifest> = None;
+    let mut earlier: Vec<ParentStatus> = Vec::new();
     let mut buf = vec![0u8; 256 * 1024];
     for e in ar.entries()? {
         let mut e = e?;
         let name = entry_name(&e)?;
         job.check()?;
         if name == HEADER {
-            let mut b = Vec::new();
-            e.read_to_end(&mut b)?;
+            let b = read_meta(&mut e, MAX_HEADER, "header")?;
             if let Ok(h) = serde_json::from_slice::<Header>(&b) {
+                check_version(&h)?;
                 p.set_totals(h.files, h.bytes);
+                if !h.parents.is_empty() {
+                    earlier = find_parents(archive, &h.parents, bases, password)?;
+                    if earlier.iter().any(|s| s.found.is_none()) {
+                        return Err(missing_parents_error(&earlier));
+                    }
+                }
             }
             continue;
         }
@@ -1004,10 +1476,12 @@ pub fn verify(archive: &Path, password: Option<&str>, job: &Job) -> Result<Repor
             continue;
         }
         if name == MANIFEST {
-            let mut b = Vec::new();
-            e.read_to_end(&mut b)?;
+            let b = read_meta(&mut e, MAX_MANIFEST, "checksum list")?;
             manifest = Some(serde_json::from_slice(&b).context("checksum list is damaged")?);
             continue;
+        }
+        if e.header().entry_type().is_file() && safe_parts(&name).is_none() {
+            bail!("Unsafe path in archive: {name}. Restoring it would be refused, so it should not be trusted.");
         }
         p.set_item(&name);
         let mut h = Sha256::new();
@@ -1022,8 +1496,48 @@ pub fn verify(archive: &Path, password: Option<&str>, job: &Job) -> Result<Repor
         seen.push((name, hex::encode(h.finalize())));
         p.file_done();
     }
+    drop(ar);
     p.set_phase(Phase::Finalizing);
     let manifest = manifest.ok_or_else(|| anyhow!("The archive ended early. It is incomplete or truncated."))?;
+
+    // Files that live in earlier backups are read from those and checked against the same checksum list.
+    let mut needed: HashMap<&str, HashSet<&str>> = HashMap::new();
+    for e in manifest.entries.iter().filter(|e| e.stored_in.is_some()) {
+        needed.entry(e.stored_in.as_deref().unwrap_or_default()).or_default().insert(e.path.as_str());
+    }
+    if let Some(unknown) = needed.keys().find(|id| !earlier.iter().any(|s| s.parent.id == **id)) {
+        bail!("The checksum list refers to an earlier backup ({unknown}) that this archive does not list. The archive is damaged.");
+    }
+    p.set_phase(Phase::Verifying);
+    for st in &earlier {
+        let (Some(paths), Some(file)) = (needed.get(st.parent.id.as_str()), st.found.as_ref()) else { continue };
+        job.log(format!("Checking {} file(s) stored in {}", paths.len(), st.parent.name));
+        let mut par = open_tar(file, password)?;
+        for e in par.entries()? {
+            let mut e = e?;
+            let name = entry_name(&e)?;
+            job.check()?;
+            if !paths.contains(name.as_str()) {
+                continue;
+            }
+            if e.header().entry_type().is_file() && safe_parts(&name).is_none() {
+                bail!("Unsafe path in archive: {name}. Restoring it would be refused, so it should not be trusted.");
+            }
+            p.set_item(&name);
+            let mut h = Sha256::new();
+            loop {
+                let n = e.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                h.update(&buf[..n]);
+                p.add_bytes(n as u64);
+            }
+            seen.push((name, hex::encode(h.finalize())));
+            p.file_done();
+        }
+    }
+    p.set_phase(Phase::Finalizing);
     let got: HashMap<&str, &str> = seen.iter().map(|(n, s)| (n.as_str(), s.as_str())).collect();
     let (mut ok, mut bad, mut missing) = (0usize, 0usize, 0usize);
     for e in &manifest.entries {
@@ -1042,9 +1556,14 @@ pub fn verify(archive: &Path, password: Option<&str>, job: &Job) -> Result<Repor
     if bad > 0 || missing > 0 {
         bail!("{bad} damaged and {missing} missing out of {} files.", manifest.entries.len());
     }
+    let stored_elsewhere = manifest.entries.iter().filter(|e| e.stored_in.is_some()).count();
+    let mut message = format!("All {} files match their checksums.", fmt_int(ok as u64));
+    if stored_elsewhere > 0 {
+        message.push_str(&format!(" {} of them are stored in {} earlier backup(s), which were checked too.", fmt_int(stored_elsewhere as u64), earlier.len()));
+    }
     Ok(Report {
         title: "Archive is healthy".into(),
-        message: format!("All {} files match their checksums.", fmt_int(ok as u64)),
+        message,
         path: Some(archive.to_path_buf()),
         record: None,
         warnings: 0,
@@ -1118,12 +1637,13 @@ mod tests {
 
         let out = root.join("b.tar.zst.enc");
         let opts = BackupOptions {
-            sources: vec![Source { label: "Docs".into(), path: src.clone() }],
+            sources: vec![Source { label: "Docs".into(), path: src.clone(), excludes: Vec::new() }],
             out: out.clone(),
             password: Some("test-password".into()),
             level: 3,
             excludes: default_excludes(),
             apps: Some(crate::apps::Inventory { os: "test".into(), apps: vec![crate::apps::InstalledApp { name: "Firefox".into(), id: "firefox".into(), version: "1".into(), source: "apt".into(), manual: true }], ..Default::default() }),
+            base: None,
         };
         let r = backup(&opts, &job()).unwrap();
         assert_eq!(r.record.as_ref().unwrap().files, 2, "excluded files must not be archived");
@@ -1145,6 +1665,7 @@ mod tests {
             labels: None,
             conflict,
             save_app_list: true,
+            bases: vec![],
         };
         let r = restore(&ro(Conflict::Overwrite), &job()).unwrap();
         // The list of apps from the old computer is saved next to the files, readable by anyone.
@@ -1188,6 +1709,505 @@ mod tests {
         restore(&o, &job()).unwrap();
         assert!(!dest2.join("Docs").exists());
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    // ----- security: hostile and damaged archives ------------------------------------------------------------
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("pb-sec-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// A tar.zst built by hand, so it can contain names and entry types the real writer never produces.
+    fn craft(entries: &[(&str, tar::EntryType, &[u8])], with_manifest: bool) -> Vec<u8> {
+        let mut b = tar::Builder::new(Vec::new());
+        let mut listed = Vec::new();
+        for (name, ty, data) in entries {
+            let mut h = tar::Header::new_gnu();
+            h.as_old_mut().name[..name.len()].copy_from_slice(name.as_bytes());
+            h.set_size(data.len() as u64);
+            h.set_mode(0o644);
+            h.set_entry_type(*ty);
+            if *ty == tar::EntryType::Symlink {
+                h.set_link_name("/etc/passwd").unwrap();
+                h.set_size(0);
+            }
+            h.set_cksum();
+            b.append(&h, if *ty == tar::EntryType::Symlink { &[][..] } else { *data }).unwrap();
+            if *ty == tar::EntryType::Regular {
+                listed.push(Entry { path: name.to_string(), size: data.len() as u64, sha256: hex::encode(Sha256::digest(data)), mtime: None, stored_in: None });
+            }
+        }
+        if with_manifest {
+            let m = Manifest { version: FORMAT_VERSION, created_unix: 0, source_os: "x".into(), hostname: "h".into(), user: "u".into(), entries: listed };
+            let json = serde_json::to_vec(&m).unwrap();
+            let mut h = data_header(json.len() as u64, None, 0o644);
+            b.append_data(&mut h, MANIFEST, json.as_slice()).unwrap();
+        }
+        zstd::encode_all(b.into_inner().unwrap().as_slice(), 3).unwrap()
+    }
+
+    fn restore_into(archive: &Path, dest: &Path, conflict: Conflict) -> Result<Report> {
+        restore(
+            &RestoreOptions { archive: archive.to_path_buf(), dest: dest.to_path_buf(), standard: false, password: None, labels: None, conflict, save_app_list: false, bases: vec![] },
+            &job(),
+        )
+    }
+
+    #[test]
+    fn restore_refuses_every_way_out_of_the_destination() {
+        let root = tmp("traversal");
+        for bad in ["../evil.txt", "Docs/../../evil.txt", "Docs/../evil.txt", "/evil.txt", "Docs//evil.txt", "./evil.txt", "Docs/./evil.txt", "evil.txt"] {
+            let arc = root.join("a.tar.zst");
+            fs::write(&arc, craft(&[(bad, tar::EntryType::Regular, b"owned")], true)).unwrap();
+            let dest = root.join("dest");
+            let r = restore_into(&arc, &dest, Conflict::Overwrite);
+            assert!(r.is_err(), "{bad:?} was accepted");
+            assert!(!root.join("evil.txt").exists() && !dest.join("evil.txt").exists() && !dest.join("Docs/evil.txt").exists(), "{bad:?} wrote a file");
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn restore_skips_links_and_special_entries() {
+        let root = tmp("links");
+        let arc = root.join("a.tar.zst");
+        fs::write(&arc, craft(&[("Docs/link", tar::EntryType::Symlink, b""), ("Docs/ok.txt", tar::EntryType::Regular, b"ok")], true)).unwrap();
+        let dest = root.join("dest");
+        restore_into(&arc, &dest, Conflict::Overwrite).unwrap();
+        assert_eq!(fs::read(dest.join("Docs/ok.txt")).unwrap(), b"ok");
+        assert!(fs::symlink_metadata(dest.join("Docs/link")).is_err(), "a symlink entry must not be created");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn implausible_metadata_sizes_are_refused_before_reading() {
+        let root = tmp("size");
+        let mut b = tar::Builder::new(Vec::new());
+        let mut h = tar::Header::new_gnu();
+        h.set_path(MANIFEST).unwrap();
+        h.set_size(5 << 30);
+        h.set_mode(0o644);
+        h.set_cksum();
+        b.append(&h, &[][..]).unwrap();
+        let arc = root.join("a.tar.zst");
+        fs::write(&arc, zstd::encode_all(b.into_inner().unwrap().as_slice(), 3).unwrap()).unwrap();
+        let e = restore_into(&arc, &root.join("dest"), Conflict::Overwrite).unwrap_err();
+        assert!(format!("{e:#}").contains("not plausible"), "{e:#}");
+        assert!(read_manifest(&arc, None).is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn names_that_collide_on_this_os_are_both_kept() {
+        let root = tmp("collide");
+        let arc = root.join("a.tar.zst");
+        // "A.txt" and "a.txt" are one file on Windows and macOS; "a?b" and "a_b" are one file on Windows.
+        fs::write(&arc, craft(&[("Docs/A.txt", tar::EntryType::Regular, b"upper"), ("Docs/a.txt", tar::EntryType::Regular, b"lower")], true)).unwrap();
+        let dest = root.join("dest");
+        restore_into(&arc, &dest, Conflict::Overwrite).unwrap();
+        let mut found: Vec<Vec<u8>> = fs::read_dir(dest.join("Docs")).unwrap().map(|e| fs::read(e.unwrap().path()).unwrap()).collect();
+        found.sort();
+        assert_eq!(found, vec![b"lower".to_vec(), b"upper".to_vec()], "no content may be lost");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restore_replaces_a_link_instead_of_writing_through_it() {
+        let root = tmp("symlink");
+        let victim = root.join("victim.txt");
+        fs::write(&victim, b"precious").unwrap();
+        let dest = root.join("dest");
+        fs::create_dir_all(dest.join("Docs")).unwrap();
+        std::os::unix::fs::symlink(&victim, dest.join("Docs/a.txt")).unwrap();
+        std::os::unix::fs::symlink(root.join("created-through-link.txt"), dest.join("Docs/dangling.txt")).unwrap();
+        let arc = root.join("a.tar.zst");
+        fs::write(&arc, craft(&[("Docs/a.txt", tar::EntryType::Regular, b"new"), ("Docs/dangling.txt", tar::EntryType::Regular, b"x")], true)).unwrap();
+        restore_into(&arc, &dest, Conflict::Overwrite).unwrap();
+        assert_eq!(fs::read(&victim).unwrap(), b"precious", "the file behind the link was modified");
+        assert!(!root.join("created-through-link.txt").exists(), "a file was created through a dangling link");
+        assert_eq!(fs::read(dest.join("Docs/a.txt")).unwrap(), b"new");
+        assert!(!fs::symlink_metadata(dest.join("Docs/a.txt")).unwrap().file_type().is_symlink());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn archives_are_private_and_file_modes_survive() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tmp("modes");
+        let src = root.join("Docs");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("key"), b"secret").unwrap();
+        fs::set_permissions(src.join("key"), fs::Permissions::from_mode(0o600)).unwrap();
+        fs::write(src.join("run.sh"), b"#!/bin/sh\n").unwrap();
+        fs::set_permissions(src.join("run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+        let out = root.join("b.tar.zst");
+        let o = BackupOptions { sources: vec![Source { label: "Docs".into(), path: src.clone(), excludes: Vec::new() }], out: out.clone(), password: None, level: 3, excludes: vec![], apps: None, base: None };
+        backup(&o, &job()).unwrap();
+        assert_eq!(fs::metadata(&out).unwrap().permissions().mode() & 0o777, 0o600, "the archive must not be readable by other users");
+        let dest = root.join("dest");
+        restore_into(&out, &dest, Conflict::Overwrite).unwrap();
+        assert_eq!(fs::metadata(dest.join("Docs/key")).unwrap().permissions().mode() & 0o777, 0o600, "a private key must stay private");
+        assert_eq!(fs::metadata(dest.join("Docs/run.sh")).unwrap().permissions().mode() & 0o111, 0o111, "executables must stay executable");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_failed_backup_never_destroys_the_previous_archive() {
+        let root = tmp("atomic");
+        let src = root.join("Docs");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("a.txt"), b"x").unwrap();
+        let out = root.join("b.tar.zst");
+        fs::write(&out, b"PREVIOUS GOOD BACKUP").unwrap();
+        // Block the temporary name so the new backup cannot start.
+        fs::create_dir_all(root.join("b.tar.zst.partial")).unwrap();
+        let o = BackupOptions { sources: vec![Source { label: "Docs".into(), path: src, excludes: Vec::new() }], out: out.clone(), password: None, level: 3, excludes: vec![], apps: None, base: None };
+        assert!(backup(&o, &job()).is_err());
+        assert_eq!(fs::read(&out).unwrap(), b"PREVIOUS GOOD BACKUP");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_archive_is_never_backed_up_into_itself() {
+        let root = tmp("self");
+        let src = root.join("Docs");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("a.txt"), b"x").unwrap();
+        let out = src.join("b.tar.zst");
+        let o = BackupOptions { sources: vec![Source { label: "Docs".into(), path: src.clone(), excludes: Vec::new() }], out: out.clone(), password: None, level: 3, excludes: vec![], apps: None, base: None };
+        backup(&o, &job()).unwrap();
+        backup(&o, &job()).unwrap(); // the first archive now exists inside the folder
+        let m = read_manifest(&out, None).unwrap();
+        assert_eq!(m.entries.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(), vec!["Docs/a.txt"]);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn damaged_archives_fail_cleanly_and_never_panic() {
+        let root = tmp("fuzz");
+        let src = root.join("Docs");
+        fs::create_dir_all(src.join("sub")).unwrap();
+        for i in 0..6 {
+            fs::write(src.join(format!("f{i}.txt")), vec![i as u8; 20_000 + i * 777]).unwrap();
+        }
+        fs::write(src.join("sub/x.bin"), (0..70_000u32).map(|i| (i * 7 % 251) as u8).collect::<Vec<u8>>()).unwrap();
+        for pw in [None, Some("fuzz-password".to_string())] {
+            let out = root.join("good.arc");
+            let o = BackupOptions { sources: vec![Source { label: "Docs".into(), path: src.clone(), excludes: Vec::new() }], out: out.clone(), password: pw.clone(), level: 3, excludes: vec![], apps: None, base: None };
+            backup(&o, &job()).unwrap();
+            let good = fs::read(&out).unwrap();
+            // Each attempt on an encrypted archive derives a key (deliberately slow), so try fewer positions.
+            let step = if pw.is_some() { good.len() / 10 + 1 } else { 53 };
+            let bad = root.join("bad.arc");
+            let mut cases = 0;
+            // Flip one byte at many positions, and cut the file at many lengths.
+            for pos in (0..good.len()).step_by(step) {
+                let mut b = good.clone();
+                b[pos] ^= 0x55;
+                fs::write(&bad, &b).unwrap();
+                let _ = verify(&bad, pw.as_deref(), &job());
+                let _ = restore_into_pw(&bad, &root.join("d1"), pw.as_deref());
+                let _ = read_header(&bad, pw.as_deref());
+                cases += 1;
+            }
+            for cut in (0..good.len()).step_by(step * 3 + 1) {
+                fs::write(&bad, &good[..cut]).unwrap();
+                assert!(verify(&bad, pw.as_deref(), &job()).is_err(), "a truncated archive ({cut} of {} bytes) verified as healthy", good.len());
+                let _ = restore_into_pw(&bad, &root.join("d2"), pw.as_deref());
+                cases += 1;
+            }
+            assert!(cases >= 8, "only {cases} cases ran");
+            // And the untouched file still works, so the loop above was exercising real archives.
+            assert!(verify(&out, pw.as_deref(), &job()).is_ok());
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    fn restore_into_pw(archive: &Path, dest: &Path, pw: Option<&str>) -> Result<Report> {
+        restore(
+            &RestoreOptions { archive: archive.to_path_buf(), dest: dest.to_path_buf(), standard: false, password: pw.map(String::from), labels: None, conflict: Conflict::Overwrite, save_app_list: false, bases: vec![] },
+            &job(),
+        )
+    }
+
+    // ---- incremental backups, and progress inside one large file ----
+
+    /// Incompressible bytes, so archive sizes mean something.
+    fn noise(n: usize, seed: u64) -> Vec<u8> {
+        let mut x = seed | 1;
+        (0..n)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                (x >> 24) as u8
+            })
+            .collect()
+    }
+
+    fn write_file(dir: &Path, rel: &str, data: &[u8], mtime: u64) {
+        let p = dir.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, data).unwrap();
+        let f = fs::OpenOptions::new().write(true).open(&p).unwrap();
+        f.set_modified(UNIX_EPOCH + std::time::Duration::from_secs(mtime)).unwrap();
+    }
+
+    fn make(src: &Path, out: &Path, pw: Option<&str>, base: Option<&Path>) -> Result<Report> {
+        let o = BackupOptions {
+            sources: vec![Source { label: "Docs".into(), path: src.to_path_buf(), excludes: Vec::new() }],
+            out: out.to_path_buf(),
+            password: pw.map(String::from),
+            level: 3,
+            excludes: vec![],
+            apps: None,
+            base: base.map(Path::to_path_buf),
+        };
+        backup(&o, &job())
+    }
+
+    fn restore_with(archive: &Path, dest: &Path, pw: Option<&str>, bases: &[PathBuf]) -> Result<Report> {
+        restore(
+            &RestoreOptions { archive: archive.to_path_buf(), dest: dest.to_path_buf(), standard: false, password: pw.map(String::from), labels: None, conflict: Conflict::Overwrite, save_app_list: false, bases: bases.to_vec() },
+            &job(),
+        )
+    }
+
+    /// Every file under `a` exists under `b` with the same bytes and the other way round.
+    fn same_tree(a: &Path, b: &Path) -> bool {
+        fn files(d: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+            WalkDir::new(d).into_iter().flatten().filter(|e| e.file_type().is_file()).map(|e| (e.path().strip_prefix(d).unwrap().to_string_lossy().replace('\\', "/"), fs::read(e.path()).unwrap())).collect()
+        }
+        files(a) == files(b)
+    }
+
+    #[test]
+    fn incremental_backups_store_only_what_changed_and_restore_everything() {
+        for pw in [None, Some("pw-incremental")] {
+            let root = tmp(&format!("incr-{}", pw.is_some()));
+            let src = root.join("Docs");
+            let t0 = 1_700_000_000u64;
+            write_file(&src, "keep.txt", b"unchanged", t0);
+            write_file(&src, "sub/edit.txt", b"version one", t0);
+            write_file(&src, "gone.txt", b"will be deleted", t0);
+            write_file(&src, "big.bin", &noise(400_000, 1), t0);
+            let full = root.join("full.tar.zst");
+            let r = make(&src, &full, pw, None).unwrap();
+            assert!(!r.record.unwrap().incremental);
+            assert!(read_header(&full, pw).unwrap().parents.is_empty());
+
+            write_file(&src, "sub/edit.txt", b"version two!!", t0 + 100);
+            fs::remove_file(src.join("gone.txt")).unwrap();
+            write_file(&src, "new.txt", b"brand new", t0 + 100);
+            let inc1 = root.join("inc1.tar.zst");
+            let r = make(&src, &inc1, pw, Some(&full)).unwrap();
+            assert!(r.record.as_ref().unwrap().incremental, "{}", r.message);
+            assert!(r.message.contains("no longer included"), "a deleted file must be mentioned: {}", r.message);
+            let h = read_header(&inc1, pw).unwrap();
+            assert_eq!((h.version, h.depth, h.files, h.stored_files), (INCREMENTAL_VERSION, 1, 4, 2));
+            assert_eq!(h.parents.len(), 1);
+            assert_eq!(h.parents[0].name, "full.tar.zst");
+            assert!(fs::metadata(&inc1).unwrap().len() < fs::metadata(&full).unwrap().len() / 2, "the unchanged 400 KB file must not be stored again");
+            let m = read_manifest(&inc1, pw).unwrap();
+            let by: HashMap<&str, &Entry> = m.entries.iter().map(|e| (e.path.as_str(), e)).collect();
+            assert_eq!(by.len(), 4, "the checksum list describes the whole state: {:?}", by.keys());
+            assert!(by["Docs/keep.txt"].stored_in.is_some() && by["Docs/big.bin"].stored_in.is_some());
+            assert!(by["Docs/sub/edit.txt"].stored_in.is_none() && by["Docs/new.txt"].stored_in.is_none());
+            assert!(!by.contains_key("Docs/gone.txt"), "a deleted file is not part of the new state");
+
+            let dest = root.join("r1");
+            let rr = restore_with(&inc1, &dest, pw, &[]).unwrap();
+            assert!(rr.message.contains("came from earlier backups"), "{}", rr.message);
+            assert!(same_tree(&src, &dest.join("Docs")), "restore must equal the source as it is now");
+            assert!(!dest.join("Docs/gone.txt").exists());
+            let v = verify_with(&inc1, pw, &[], &job()).unwrap();
+            assert!(v.message.contains("earlier backup"), "{}", v.message);
+
+            // a second step builds on the first, and needs both earlier ones
+            write_file(&src, "keep.txt", b"changed now", t0 + 200);
+            let inc2 = root.join("inc2.tar.zst");
+            make(&src, &inc2, pw, Some(&inc1)).unwrap();
+            let h2 = read_header(&inc2, pw).unwrap();
+            assert_eq!((h2.depth, h2.parents.len()), (2, 2));
+            let dest2 = root.join("r2");
+            restore_with(&inc2, &dest2, pw, &[]).unwrap();
+            assert!(same_tree(&src, &dest2.join("Docs")));
+
+            // alone, it says exactly what is missing and writes nothing
+            let lone = root.join("lone");
+            fs::create_dir_all(&lone).unwrap();
+            fs::copy(&inc2, lone.join("inc2.tar.zst")).unwrap();
+            let dest3 = root.join("r3");
+            let err = restore_with(&lone.join("inc2.tar.zst"), &dest3, pw, &[]).unwrap_err().to_string();
+            assert!(err.contains("incremental") && err.contains("full.tar.zst") && err.contains("inc1.tar.zst"), "{err}");
+            assert!(!dest3.join("Docs").exists(), "nothing may be restored when an earlier backup is missing");
+            assert!(verify_with(&lone.join("inc2.tar.zst"), pw, &[], &job()).is_err(), "an incremental backup without what it needs is not healthy");
+            // ...and works when told where they are
+            let dest4 = root.join("r4");
+            restore_with(&lone.join("inc2.tar.zst"), &dest4, pw, &[root.clone()]).unwrap();
+            assert!(same_tree(&src, &dest4.join("Docs")));
+            verify_with(&lone.join("inc2.tar.zst"), pw, &[root.clone()], &job()).unwrap();
+            let _ = fs::remove_dir_all(&root);
+        }
+    }
+
+    #[test]
+    fn a_damaged_or_wrong_earlier_backup_is_never_accepted() {
+        for pw in [None, Some("pw-chain")] {
+            let root = tmp(&format!("chain-{}", pw.is_some()));
+            let src = root.join("Docs");
+            write_file(&src, "big.bin", &noise(400_000, 5), 1_700_000_000);
+            write_file(&src, "small.txt", b"x", 1_700_000_000);
+            let full = root.join("full.tar.zst");
+            make(&src, &full, pw, None).unwrap();
+            write_file(&src, "small.txt", b"changed", 1_700_000_100);
+            let inc = root.join("inc.tar.zst");
+            make(&src, &inc, pw, Some(&full)).unwrap();
+
+            // the new backup must not be saved over the one it needs
+            let before = fs::read(&full).unwrap();
+            assert!(make(&src, &full, pw, Some(&full)).is_err());
+            assert_eq!(fs::read(&full).unwrap(), before, "the base must be untouched");
+            let same_name = root.join("inc.tar.zst");
+            assert!(make(&src, &same_name, pw, Some(&inc)).is_err(), "must not replace the backup it builds on");
+
+            // a different backup under the right file name is not the earlier backup
+            let other_src = root.join("Other");
+            write_file(&other_src, "o.txt", b"other", 1_700_000_000);
+            let other = root.join("other.tar.zst");
+            make(&other_src, &other, pw, None).unwrap();
+            let elsewhere = root.join("elsewhere");
+            fs::create_dir_all(&elsewhere).unwrap();
+            fs::copy(&inc, elsewhere.join("inc.tar.zst")).unwrap();
+            fs::copy(&other, elsewhere.join("full.tar.zst")).unwrap();
+            assert!(restore_with(&elsewhere.join("inc.tar.zst"), &root.join("rx"), pw, &[]).is_err(), "an archive with the wrong id was accepted as the earlier backup");
+
+            // damage inside the data that the incremental backup needs from the earlier one
+            let mut bad = before.clone();
+            let mid = bad.len() / 2;
+            bad[mid] ^= 0x55;
+            let damaged = root.join("damaged");
+            fs::create_dir_all(&damaged).unwrap();
+            fs::write(damaged.join("full.tar.zst"), &bad).unwrap();
+            fs::copy(&inc, damaged.join("inc.tar.zst")).unwrap();
+            assert!(restore_with(&damaged.join("inc.tar.zst"), &root.join("rd"), pw, &[]).is_err(), "damage in the earlier backup went unnoticed");
+            assert!(verify_with(&damaged.join("inc.tar.zst"), pw, &[], &job()).is_err());
+            let _ = fs::remove_dir_all(&root);
+        }
+    }
+
+    #[test]
+    fn incremental_restore_can_pick_folders_and_old_or_newer_archives_are_handled() {
+        let root = tmp("incr-labels");
+        let (a, b) = (root.join("A"), root.join("B"));
+        write_file(&a, "a.txt", b"aaa", 1_700_000_000);
+        write_file(&b, "b.txt", b"bbb", 1_700_000_000);
+        let sources = || vec![Source { label: "Alpha".into(), path: a.clone(), excludes: Vec::new() }, Source { label: "Beta".into(), path: b.clone(), excludes: Vec::new() }];
+        let opts = |out: &Path, base: Option<&Path>| BackupOptions { sources: sources(), out: out.to_path_buf(), password: None, level: 3, excludes: vec![], apps: None, base: base.map(Path::to_path_buf) };
+        let full = root.join("full.tar.zst");
+        backup(&opts(&full, None), &job()).unwrap();
+        write_file(&a, "a.txt", b"aaa changed", 1_700_000_100);
+        let inc = root.join("inc.tar.zst");
+        backup(&opts(&inc, Some(&full)), &job()).unwrap();
+        // only Beta, which is entirely stored in the earlier backup
+        let dest = root.join("only-beta");
+        let mut o = RestoreOptions { archive: inc.clone(), dest: dest.clone(), standard: false, password: None, labels: Some(vec!["Beta".into()]), conflict: Conflict::Overwrite, save_app_list: false, bases: vec![] };
+        restore(&o, &job()).unwrap();
+        assert_eq!(fs::read(dest.join("Beta/b.txt")).unwrap(), b"bbb");
+        assert!(!dest.join("Alpha").exists());
+        o.labels = None;
+        o.dest = root.join("all");
+        restore(&o, &job()).unwrap();
+        assert_eq!(fs::read(root.join("all/Alpha/a.txt")).unwrap(), b"aaa changed");
+        assert_eq!(fs::read(root.join("all/Beta/b.txt")).unwrap(), b"bbb");
+
+        // a backup from before ids existed cannot be built on (it cannot be told apart from other files)
+        let old = root.join("old.tar.zst");
+        let hdr = br#"{"version":2,"created_unix":1,"source_os":"x","hostname":"h","user":"u","labels":[],"files":0,"bytes":0}"#;
+        fs::write(&old, craft(&[(HEADER, tar::EntryType::Regular, hdr)], true)).unwrap();
+        let e = make(&a, &root.join("n.tar.zst"), None, Some(&old)).unwrap_err().to_string();
+        assert!(e.contains("older version"), "{e}");
+        // an archive from a future version says so instead of being half understood
+        let future = root.join("future.tar.zst");
+        let hdr = br#"{"version":99,"created_unix":1,"source_os":"x","hostname":"h","user":"u","labels":[],"files":0,"bytes":0}"#;
+        fs::write(&future, craft(&[(HEADER, tar::EntryType::Regular, hdr)], true)).unwrap();
+        assert!(read_header(&future, None).unwrap_err().to_string().contains("newer version"));
+        assert!(restore_into(&future, &root.join("rf"), Conflict::Overwrite).is_err());
+        // names taken from an archive are never used as paths
+        for bad in ["../x", "a/b", "..", "", "a\\b", "/abs"] {
+            assert!(!plain_file_name(bad), "{bad:?}");
+        }
+        assert!(plain_file_name("backup 2026-12-20.tar.zst.enc"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn progress_moves_while_a_single_large_file_is_being_saved() {
+        let root = tmp("progress");
+        let src = root.join("Docs");
+        write_file(&src, "one.bin", &noise(48 << 20, 9), 1_700_000_000);
+        let j = job();
+        let progress = j.progress.clone();
+        let watcher = std::thread::spawn(move || {
+            let mut seen = HashSet::new();
+            let started = std::time::Instant::now();
+            while started.elapsed().as_secs() < 120 {
+                let (d, t) = (progress.bytes_done.load(Ordering::Relaxed), progress.bytes_total.load(Ordering::Relaxed));
+                if t > 0 && d >= t {
+                    break;
+                }
+                if t > 0 && d > 0 {
+                    seen.insert(d >> 20);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            seen.len()
+        });
+        let o = BackupOptions { sources: vec![Source { label: "Docs".into(), path: src, excludes: Vec::new() }], out: root.join("p.tar.zst"), password: None, level: 1, excludes: vec![], apps: None, base: None };
+        backup(&o, &j).unwrap();
+        let distinct = watcher.join().unwrap();
+        assert!(distinct >= 4, "the bar jumped from nothing to done: only {distinct} distinct positions were seen inside one 48 MB file");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_folder_can_leave_out_names_of_its_own_without_touching_other_folders() {
+        let root = tmp("source-excludes");
+        let (settings, docs) = (root.join("Code"), root.join("Docs"));
+        write_file(&settings, "User/settings.json", b"{}", 1_700_000_000);
+        write_file(&settings, "User/workspaceStorage/big.db", &noise(50_000, 3), 1_700_000_000);
+        write_file(&settings, "User/History/old.txt", b"old", 1_700_000_000);
+        write_file(&docs, "workspaceStorage/mine.txt", b"my own folder with that name", 1_700_000_000);
+        write_file(&docs, "note.txt", b"note", 1_700_000_000);
+        let out = root.join("s.tar.zst");
+        let o = BackupOptions {
+            sources: vec![
+                Source { label: "Settings - Code".into(), path: settings.clone(), excludes: vec!["workspaceStorage".into(), "History".into()] },
+                Source { label: "Docs".into(), path: docs.clone(), excludes: Vec::new() },
+            ],
+            out: out.clone(),
+            password: None,
+            level: 3,
+            excludes: vec!["*.tmp".into()],
+            apps: None,
+            base: None,
+        };
+        backup(&o, &job()).unwrap();
+        let dest = root.join("r");
+        restore_with(&out, &dest, None, &[]).unwrap();
+        assert!(dest.join("Settings - Code/User/settings.json").is_file());
+        assert!(!dest.join("Settings - Code/User/workspaceStorage").exists() && !dest.join("Settings - Code/User/History").exists(), "the folder's own exclusions apply");
+        assert!(dest.join("Docs/workspaceStorage/mine.txt").is_file(), "another folder with the same name is not affected");
+        assert!(dest.join("Docs/note.txt").is_file());
+        // the size estimate agrees with what is backed up
+        let ex: Vec<String> = ["*.tmp", "workspaceStorage", "History"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(scan_folder(&settings, &ex, &AtomicBool::new(false)).0, 1);
         let _ = fs::remove_dir_all(&root);
     }
 }

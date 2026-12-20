@@ -27,6 +27,10 @@ fn spawn(program: &str, args: &[&str]) -> std::io::Result<std::process::Child> {
         Ok(c) => Ok(c),
         // Windows shims such as scoop.cmd are not found by CreateProcess; go through cmd.exe.
         Err(e) if cfg!(windows) && e.kind() == std::io::ErrorKind::NotFound => {
+            // cmd.exe re-parses its command line, so refuse anything it would treat as an operator.
+            if std::iter::once(&program).chain(args.iter()).any(|a| a.chars().any(|c| "&|<>^%\"\r\n".contains(c))) {
+                return Err(e);
+            }
             let mut a = vec!["/C", program];
             a.extend_from_slice(args);
             build("cmd", &a).spawn()
@@ -40,15 +44,17 @@ pub fn run(program: &str, args: &[&str], timeout: Duration) -> Option<Output> {
     let mut child = spawn(program, args).ok()?;
     let mut so = child.stdout.take()?;
     let mut se = child.stderr.take()?;
-    let t_out = std::thread::spawn(move || {
+    let (tx_out, rx_out) = std::sync::mpsc::channel();
+    let (tx_err, rx_err) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
         let mut b = Vec::new();
         let _ = so.read_to_end(&mut b);
-        b
+        let _ = tx_out.send(b);
     });
-    let t_err = std::thread::spawn(move || {
+    std::thread::spawn(move || {
         let mut b = Vec::new();
         let _ = se.read_to_end(&mut b);
-        b
+        let _ = tx_err.send(b);
     });
     let start = Instant::now();
     let status = loop {
@@ -63,9 +69,12 @@ pub fn run(program: &str, args: &[&str], timeout: Duration) -> Option<Output> {
             Err(_) => break None,
         }
     };
-    let stdout = t_out.join().unwrap_or_default();
-    let stderr = t_err.join().unwrap_or_default();
     let status = status?;
+    // A grandchild that inherited the pipes can keep them open after the tool itself has finished or been
+    // killed; waiting for end-of-file forever would hang the app, so give the readers a few seconds and move on.
+    let grace = Duration::from_secs(3);
+    let stdout = rx_out.recv_timeout(grace).unwrap_or_default();
+    let stderr = rx_err.recv_timeout(grace).unwrap_or_default();
     Some(Output {
         ok: status.success(),
         code: status.code(),

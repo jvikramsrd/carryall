@@ -38,6 +38,9 @@ pub struct SavedSource {
     pub path: PathBuf,
     pub on: bool,
     pub custom: bool,
+    /// Names left out of this folder only (used by the settings folders of apps).
+    #[serde(default)]
+    pub excludes: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -49,6 +52,8 @@ pub struct Settings {
     pub encrypt_default: bool,
     /// Store the list of installed apps in new backups.
     pub include_apps: bool,
+    /// Build on the previous backup in the same folder: only new and changed files are stored.
+    pub incremental: bool,
     pub excludes: Vec<String>,
     pub conflict: Conflict,
     pub sources: Vec<SavedSource>,
@@ -63,6 +68,7 @@ impl Default for Settings {
             compression: Compression::Balanced,
             encrypt_default: false,
             include_apps: true,
+            incremental: false,
             excludes: core::default_excludes(),
             conflict: Conflict::Overwrite,
             sources: Vec::new(),
@@ -99,7 +105,7 @@ impl Settings {
     pub fn fill_sources(&mut self) {
         for std in core::standard_folders() {
             if !self.sources.iter().any(|s| !s.custom && s.label == std.label) {
-                self.sources.push(SavedSource { label: std.label, path: std.path, on: true, custom: false });
+                self.sources.push(SavedSource { label: std.label, path: std.path, on: true, custom: false, excludes: Vec::new() });
             }
         }
         self.sources.retain(|s| s.custom || s.path.is_dir());

@@ -29,7 +29,7 @@ impl App {
             ui.label(RichText::new("A backup you have never verified is only a hope. Check important ones now and then.").size(12.5).color(p.faint));
         });
         let pick = &self.verify.pick;
-        let ok = pick.path.is_some() && !pick.loading() && (!pick.encrypted || !pick.pw.is_empty());
+        let ok = pick.path.is_some() && !pick.loading() && (!pick.encrypted || !pick.pw.is_empty()) && !pick.chain_blocking();
         let mut go = false;
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if widgets::button_i(ui, "Verify backup", Btn::Primary, ok, Some(Icon::ShieldCheck)).clicked() {
@@ -38,8 +38,8 @@ impl App {
         });
         if go {
             if let Some(path) = pick.path.clone() {
-                let pw = pick.password();
-                self.start_verify(ctx, path, pw);
+                let (pw, bases) = (pick.password(), pick.bases.clone());
+                self.start_verify(ctx, path, pw, bases);
             }
         }
     }

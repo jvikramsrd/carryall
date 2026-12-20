@@ -127,7 +127,14 @@ pub struct App {
 }
 
 pub fn run() -> eframe::Result {
-    let mut viewport = egui::ViewportBuilder::default().with_title("Carryall").with_inner_size([1100.0, 740.0]).with_min_inner_size([720.0, 520.0]).with_drag_and_drop(true);
+    // The app id must match the launcher (carryall.desktop) for docks, taskbars and window rules (Hyprland's
+    // `class:` rules, for instance) to recognise the window. Without it the toolkit would use the title.
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("Carryall")
+        .with_app_id("carryall")
+        .with_inner_size([1100.0, 740.0])
+        .with_min_inner_size([600.0, 480.0])
+        .with_drag_and_drop(true);
     if let Some(icon) = load_icon() {
         viewport = viewport.with_icon(icon);
     }
@@ -545,7 +552,13 @@ impl App {
         }
         if verify {
             if let Some(p) = path {
-                self.start_verify(ctx, p, None);
+                if core::is_encrypted(&p) {
+                    // The password was never kept: ask for it on the Verify page.
+                    self.verify.pick.set(ctx, p);
+                    self.go(ctx, Page::Verify);
+                } else {
+                    self.start_verify(ctx, p, None, Vec::new());
+                }
             }
         }
         if dismiss {
@@ -553,10 +566,10 @@ impl App {
         }
     }
 
-    pub(crate) fn start_verify(&mut self, ctx: &Context, archive: PathBuf, password: Option<String>) {
+    pub(crate) fn start_verify(&mut self, ctx: &Context, archive: PathBuf, password: Option<String>, bases: Vec<PathBuf>) {
         let a = archive.clone();
         self.go(ctx, Page::Verify);
-        self.spawn(ctx, Kind::Verify, "Checking backup", Some(archive), move |job| core::verify(&a, password.as_deref(), job));
+        self.spawn(ctx, Kind::Verify, "Checking backup", Some(archive), move |job| core::verify_with(&a, password.as_deref(), &bases, job));
     }
 
     // -- overlays ----------------------------------------------------------

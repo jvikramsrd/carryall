@@ -50,6 +50,9 @@ impl App {
                         if h.encrypted {
                             widgets::badge_i(ui, Icon::Lock, "Encrypted", Tone::Neutral);
                         }
+                        if h.incremental {
+                            widgets::badge(ui, "Incremental", Tone::Accent);
+                        }
                     });
                 });
                 ui.label(RichText::new(format!("{} files · {} stored ({} original)", core::fmt_int(h.files), core::human(h.archive_bytes), core::human(h.bytes))).color(p.text));

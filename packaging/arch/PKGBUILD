@@ -1,0 +1,57 @@
+# Maintainer: Carryall contributors <https://github.com/jvikramsrd/carryall>
+#
+# Builds Carryall from the repository checkout this file lives in (no download), for Arch Linux and
+# Arch-based systems such as Omarchy, Manjaro and EndeavourOS:
+#
+#   git clone https://github.com/jvikramsrd/carryall && cd carryall/packaging/arch && makepkg -si
+#
+# Needs base-devel and rust (makepkg installs the build dependency for you with -s).
+
+pkgname=carryall
+pkgver=$(grep -m1 '^version' "${startdir:-.}/../../Cargo.toml" | cut -d'"' -f2)
+pkgrel=1
+pkgdesc='Carry your files and your app list between Windows and Linux: backup, restore, optional encryption'
+arch=('x86_64')
+url='https://github.com/jvikramsrd/carryall'
+license=('MIT')
+# The window toolkit loads these at run time; they are small and already present on any graphical Arch system.
+depends=('glibc' 'gcc-libs' 'libxkbcommon' 'wayland' 'libglvnd')
+makedepends=('cargo')
+optdepends=(
+  'xdg-desktop-portal: file and folder dialogs'
+  'xdg-desktop-portal-gtk: file dialogs on GNOME, Hyprland and others'
+  'xdg-desktop-portal-kde: file dialogs on KDE Plasma'
+  'zenity: file dialogs when there is no desktop portal'
+  'libx11: X11 sessions'
+  'yay: install AUR apps from an app plan'
+)
+# Rust links the C pieces itself; makepkg's link-time optimisation flags are for C programs.
+options=('!lto' '!debug')
+
+prepare() {
+  cd "$startdir/../.."
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "$startdir/../.."
+  export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR="$srcdir/target"
+  cargo build --release --frozen
+}
+
+check() {
+  cd "$startdir/../.."
+  export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR="$srcdir/target"
+  cargo test --release --frozen
+}
+
+package() {
+  cd "$startdir/../.."
+  install -Dm755 "$srcdir/target/release/carryall" "$pkgdir/usr/bin/carryall"
+  install -Dm644 packaging/linux/carryall.desktop "$pkgdir/usr/share/applications/carryall.desktop"
+  install -Dm644 packaging/linux/carryall.png "$pkgdir/usr/share/icons/hicolor/256x256/apps/carryall.png"
+  install -Dm644 packaging/linux/carryall.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/carryall.svg"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
