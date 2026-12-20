@@ -76,7 +76,9 @@ sleep 1
 fourth=$(ls "$W/auto"/pc-*.tar.zst | sort | tail -n 1)
 "$PB" info "$fourth" 2>&1 | grep -q Incremental && bad "run 4 should have started a new full backup (chain of 2 reached)" || ok "run 4 started a new full backup once the chain reached 2"
 [ -f "$W/auto/carryall-auto.log" ] && ok "a log was kept next to the backups" || bad "no log"
-[ -e "$W/auto/.carryall-auto.lock" ] && bad "the lock was left behind" || ok "no lock left behind"
+# the lock file stays (the operating system holds the lock, not the file); what matters is that nothing is held
+sleep 1
+"$PB" auto-backup --dir "$W/auto" --name pc --full-every 2 --no-apps "$SRC" >"$W/out.txt" 2>&1 && ok "no lock is held after a run (another run starts at once)" || { bad "the lock was left held"; cat "$W/out.txt"; }
 newest=$(ls "$W/auto"/pc-*.tar.zst | sort | tail -n 1)
 check "the newest automatic backup restores" "$PB" restore "$newest" "$W/r4" --base "$W/auto" --no-app-list
 diff -r "$SRC" "$W/r4/Docs" >/dev/null 2>&1 && ok "…and equals the source" || bad "newest automatic backup differs from the source"
