@@ -3,12 +3,21 @@
 //! Each run writes a new archive named `<name>-<UTC time>.tar.zst` (`.enc` when encrypted) into one folder. It builds
 //! on the newest earlier backup of the same name, so only what changed is stored, and starts a fresh full backup
 //! every so often so a restore never needs a long chain. Nothing is ever deleted: old backups are yours to remove.
+//!
+//! Nobody watches a scheduled run, so every outcome is written to `carryall-auto.log` next to the backups, and a failure
+//! also shows a desktop notice (once in a while, not every hour). A run that cannot start is a failure too: a backup
+//! folder on a drive that is not plugged in must never look like a backup that worked.
 
 use crate::core::{self, BackupOptions, Job, Report, Source};
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+
+const LOCK_FILE: &str = ".carryall-auto.lock";
+const LOG_FILE: &str = "carryall-auto.log";
+/// A failure that keeps repeating (an hourly backup to a drive that is unplugged) is shown once per this long.
+const NOTIFY_EVERY: u64 = 12 * 3600;
 
 pub struct AutoOptions {
     pub dir: PathBuf,
@@ -97,43 +106,49 @@ pub fn read_password_file(path: &Path) -> Result<String> {
     Ok(line.to_string())
 }
 
+/// Another run into the same folder is still going. That is not a failure and needs no notice.
+#[derive(Debug)]
+struct Busy(String);
+
+impl std::fmt::Display for Busy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Busy {}
+
 /// Only one automatic backup per folder at a time: a slow run must not be overlapped by the next one.
-struct Lock(PathBuf);
+///
+/// This is a lock the operating system holds for the running program, so it vanishes by itself when the program ends
+/// for any reason (a power cut, a killed process). The file is left in place on purpose: deleting it would let two
+/// runs end up holding different files.
+struct Lock(#[allow(dead_code)] fs::File);
 
 impl Lock {
     fn acquire(dir: &Path) -> Result<Lock> {
-        let path = dir.join(".carryall-auto.lock");
-        for _ in 0..2 {
-            match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-                Ok(mut f) => {
-                    let _ = writeln!(f, "{}", std::process::id());
-                    return Ok(Lock(path));
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    // a lock that is a day old belongs to a run that died
-                    let stale = fs::metadata(&path).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age.as_secs() > 24 * 3600);
-                    if stale {
-                        let _ = fs::remove_file(&path);
-                        continue;
-                    }
-                    bail!("Another automatic backup into {} is already running (or died less than a day ago; delete {} if you are sure it is not running).", dir.display(), path.display());
-                }
-                Err(e) => return Err(anyhow!(e).context(format!("creating {}", path.display()))),
+        let path = dir.join(LOCK_FILE);
+        let mut f = fs::OpenOptions::new().write(true).create(true).truncate(false).open(&path).with_context(|| format!("creating {}", path.display()))?;
+        match f.try_lock() {
+            Ok(()) => {
+                let _ = f.set_len(0);
+                let _ = writeln!(f, "{}", std::process::id());
+                Ok(Lock(f))
             }
+            Err(fs::TryLockError::WouldBlock) => Err(anyhow::Error::new(Busy(format!("Another automatic backup into {} is still running, so this run was skipped.", dir.display())))),
+            // a file system without locks (some network shares): carry on, the worst case is two runs at once
+            Err(fs::TryLockError::Error(_)) => Ok(Lock(f)),
         }
-        bail!("Could not take the lock {}", path.display())
     }
 }
 
-impl Drop for Lock {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
-    }
-}
-
-/// A short record of each run next to the backups (a scheduler has no screen to print to).
+/// A short record of each run next to the backups (a scheduler has no screen to print to). It never creates the folder:
+/// if the backup drive is missing there is nowhere to write, and the notice has to carry the news.
 fn append_log(dir: &Path, line: &str) {
-    let path = dir.join("carryall-auto.log");
+    if !dir.is_dir() {
+        return;
+    }
+    let path = dir.join(LOG_FILE);
     if fs::metadata(&path).is_ok_and(|m| m.len() > 1 << 20) {
         let _ = fs::rename(&path, dir.join("carryall-auto.log.old"));
     }
@@ -142,14 +157,84 @@ fn append_log(dir: &Path, line: &str) {
     }
 }
 
+/// Where the "already told you" marker for backups into `dir` lives.
+fn notified_marker(base: &Path, dir: &Path) -> PathBuf {
+    let full = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325; // FNV-1a
+    for b in full.to_string_lossy().bytes() {
+        h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+    }
+    base.join(format!("carryall-notified-{h:016x}"))
+}
+
+/// True when the person has not been told about a failure of backups into `dir` lately, and notes that they now are.
+fn should_notify(base: &Path, dir: &Path) -> bool {
+    let marker = notified_marker(base, dir);
+    let recent = fs::metadata(&marker).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age.as_secs() < NOTIFY_EVERY);
+    if recent {
+        return false;
+    }
+    let _ = fs::create_dir_all(base);
+    let _ = fs::write(&marker, b"");
+    true
+}
+
+fn notice_base() -> PathBuf {
+    dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("carryall")
+}
+
+/// Record that a run did not make a backup, and tell the person unless it only had to wait for another run.
+/// Also used for failures before a run starts, such as a password file that cannot be read.
+pub fn record_failure(dir: &Path, e: &anyhow::Error) {
+    if e.downcast_ref::<Busy>().is_some() {
+        append_log(dir, &format!("SKIPPED {e:#}"));
+        return;
+    }
+    append_log(dir, &format!("FAILED {e:#}"));
+    if !cfg!(test) && std::env::var_os("CARRYALL_NO_NOTIFY").is_none() && should_notify(&notice_base(), dir) {
+        crate::notify::failure("Carryall: an automatic backup did not run", &format!("{e:#}"));
+    }
+}
+
+fn record_success(dir: &Path, line: &str) {
+    append_log(dir, line);
+    // after a good run the next failure is news again
+    let _ = fs::remove_file(notified_marker(&notice_base(), dir));
+}
+
 pub fn run(o: &AutoOptions, password: Option<String>, job: &Job) -> Result<Report> {
+    let result = run_inner(o, password, job);
+    match &result {
+        Ok(r) => record_success(&o.dir, &format!("OK {} — {}", r.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), r.message)),
+        Err(e) => record_failure(&o.dir, e),
+    }
+    result
+}
+
+fn run_inner(o: &AutoOptions, password: Option<String>, job: &Job) -> Result<Report> {
     if !valid_name(&o.name) {
         bail!("The backup name may only contain letters, digits, '.', '_' and '-' (and not start with a dot).");
     }
     if o.dirs.is_empty() {
         bail!("Say which folders to back up.");
     }
-    fs::create_dir_all(&o.dir).with_context(|| format!("creating {}", o.dir.display()))?;
+    // A folder that is not there (an unplugged drive) must not turn into an "empty" backup that looks like it worked.
+    for d in &o.dirs {
+        if !d.is_dir() {
+            bail!("The folder {} was not found (is its drive connected?). Nothing was backed up.", d.display());
+        }
+    }
+    if o.dirs.iter().all(|d| fs::read_dir(d).is_ok_and(|mut r| r.next().is_none())) {
+        bail!("The folders to back up are all empty (is their drive connected?). Nothing was backed up.");
+    }
+    // Only the last folder is created: if the one above it is missing, the backup drive is not there, and quietly
+    // creating the whole path would fill the wrong disk.
+    if !o.dir.is_dir() {
+        match o.dir.parent().filter(|p| !p.as_os_str().is_empty()) {
+            Some(parent) if !parent.is_dir() => bail!("The backup folder {} is not there, and neither is {} (is the backup drive connected?). Nothing was backed up.", o.dir.display(), parent.display()),
+            _ => fs::create_dir(&o.dir).with_context(|| format!("creating {}", o.dir.display()))?,
+        }
+    }
     let _lock = Lock::acquire(&o.dir)?;
     let (base, why) = choose_base(o, password.as_deref());
     job.log(why.clone());
@@ -162,24 +247,72 @@ pub fn run(o: &AutoOptions, password: Option<String>, job: &Job) -> Result<Repor
         .iter()
         .map(|p| Source { label: p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Folder".into()), path: p.clone(), excludes: Vec::new() })
         .collect();
-    // The backups themselves are often saved inside a folder that is being backed up: never back them up again.
+    // The backups themselves are often saved inside a folder that is being backed up: never back them up again
+    // (nor the lock and the log, which are being written while the backup runs).
     let mut excludes = o.excludes.clone();
-    excludes.push(format!("{}-*.tar.zst*", o.name));
+    excludes.extend([format!("{}-*.tar.zst*", o.name), LOCK_FILE.to_string(), LOG_FILE.to_string(), "carryall-auto.log.old".to_string()]);
     let apps = o.apps.then(|| {
         job.log("Listing installed apps…".to_string());
         crate::apps::scan()
     });
-    let result = core::backup(&BackupOptions { sources, out: out.clone(), password, level: o.level, excludes, apps, base }, job);
-    match &result {
-        Ok(r) => append_log(&o.dir, &format!("OK {} — {}", out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), r.message)),
-        Err(e) => append_log(&o.dir, &format!("FAILED {e:#}")),
+    core::backup(&BackupOptions { sources, out, password, level: o.level, excludes, apps, base }, job)
+}
+
+/// What the log says about the newest run.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LastRun {
+    /// Unix time of the run (UTC).
+    pub at: u64,
+    pub ok: bool,
+    /// What the log line says after the word OK, FAILED or SKIPPED.
+    pub text: String,
+}
+
+/// `20261220T174200Z` as a Unix time.
+pub fn parse_stamp(s: &str) -> Option<u64> {
+    if !is_stamp(s) {
+        return None;
     }
-    result
+    let n = |r: std::ops::Range<usize>| s[r].parse::<i64>().ok();
+    let (y, m, d, hh, mm, ss) = (n(0..4)?, n(4..6)?, n(6..8)?, n(9..11)?, n(11..13)?, n(13..15)?);
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) || hh > 23 || mm > 59 || ss > 60 {
+        return None;
+    }
+    // days since 1970-01-01 for a civil date (the inverse of core::date_utc)
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    u64::try_from(days * 86_400 + hh * 3600 + mm * 60 + ss).ok()
+}
+
+/// The newest line of `carryall-auto.log` in `dir`, if there is one. Skipped runs (another run was busy) do not count.
+pub fn last_run(dir: &Path) -> Option<LastRun> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = fs::File::open(dir.join(LOG_FILE)).ok()?;
+    let len = f.metadata().ok()?.len();
+    // the end of the file is enough, and the log may be a megabyte
+    f.seek(SeekFrom::Start(len.saturating_sub(16 * 1024))).ok()?;
+    let mut buf = Vec::new();
+    f.take(16 * 1024).read_to_end(&mut buf).ok()?;
+    String::from_utf8_lossy(&buf).lines().rev().find_map(|l| {
+        let (stamp, rest) = l.split_once(' ')?;
+        let at = parse_stamp(stamp)?;
+        let (word, text) = rest.split_once(' ').unwrap_or((rest, ""));
+        match word {
+            "OK" => Some(LastRun { at, ok: true, text: text.to_string() }),
+            "FAILED" => Some(LastRun { at, ok: false, text: text.to_string() }),
+            _ => None,
+        }
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use anyhow::anyhow;
     use std::sync::atomic::AtomicBool;
     use std::sync::mpsc::channel;
     use std::sync::Arc;
@@ -261,20 +394,135 @@ mod tests {
         fs::write(dir.join("pc-20200106T000000Z.tar.zst.partial"), b"x").unwrap();
         assert_eq!(newest_previous(&dir, "pc"), Some(enc));
         assert!(dir.join("carryall-auto.log").exists(), "each run leaves a line in the log");
-        assert!(!dir.join(".carryall-auto.lock").exists(), "the lock is released");
+        assert!(Lock::acquire(&dir).is_ok(), "the lock is released after a run");
         let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
-    fn a_second_run_at_the_same_time_is_refused_and_a_dead_lock_is_not_forever() {
+    fn a_second_run_at_the_same_time_waits_and_a_dead_run_blocks_nothing() {
         let root = tmp("lock");
         let dir = root.join("b");
         fs::create_dir_all(&dir).unwrap();
         let guard = Lock::acquire(&dir).unwrap();
-        let err = Lock::acquire(&dir).err().expect("second lock must fail").to_string();
-        assert!(err.contains("already running"), "{err}");
+        let err = Lock::acquire(&dir).err().expect("second lock must fail");
+        assert!(err.downcast_ref::<Busy>().is_some(), "{err:#}");
+        assert!(err.to_string().contains("still running"), "{err:#}");
+        // a run that waited is logged as skipped, never as a failure
+        record_failure(&dir, &err);
+        let log = fs::read_to_string(dir.join("carryall-auto.log")).unwrap();
+        assert!(log.contains(" SKIPPED ") && !log.contains("FAILED"), "{log}");
         drop(guard);
         assert!(Lock::acquire(&dir).is_ok(), "released after the first run ends");
+        // a lock file that nobody holds (left by a run that was killed, even by an older version) is just a file
+        fs::write(dir.join(LOCK_FILE), "12345\n").unwrap();
+        assert!(Lock::acquire(&dir).is_ok(), "an unheld lock file never blocks");
         let _ = fs::remove_dir_all(&root);
+    }
+
+    fn opts(dir: &Path, dirs: Vec<PathBuf>) -> AutoOptions {
+        AutoOptions { dir: dir.to_path_buf(), name: "pc".into(), dirs, incremental: true, full_every: 7, level: 1, excludes: vec![], apps: false }
+    }
+
+    fn log_of(dir: &Path) -> String {
+        fs::read_to_string(dir.join("carryall-auto.log")).unwrap_or_default()
+    }
+
+    #[test]
+    fn runs_that_cannot_start_fail_loudly_and_say_why() {
+        let root = tmp("fail");
+        let src = root.join("Docs");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("a.txt"), b"one").unwrap();
+        let dir = root.join("backups");
+        fs::create_dir_all(&dir).unwrap();
+
+        // a source folder that is gone (an unplugged drive) is a failure, not an empty backup
+        let gone = root.join("USB-drive");
+        let e = run(&opts(&dir, vec![src.clone(), gone.clone()]), None, &job()).err().expect("a missing source must fail").to_string();
+        assert!(e.contains("was not found") && e.contains("Nothing was backed up"), "{e}");
+        assert!(newest_previous(&dir, "pc").is_none(), "no archive is made");
+        assert!(log_of(&dir).contains(" FAILED The folder"), "{}", log_of(&dir));
+
+        // folders that exist but hold nothing (a drive that is not mounted) are one too
+        let empty = root.join("mountpoint");
+        fs::create_dir_all(&empty).unwrap();
+        let e = run(&opts(&dir, vec![empty]), None, &job()).err().expect("empty sources must fail").to_string();
+        assert!(e.contains("all empty"), "{e}");
+
+        // a backup folder whose parent is missing is not created from scratch
+        let below_missing = root.join("not-mounted").join("backups");
+        let e = run(&opts(&below_missing, vec![src.clone()]), None, &job()).err().expect("a missing parent must fail").to_string();
+        assert!(e.contains("backup drive") && !root.join("not-mounted").exists(), "{e}");
+        // ...but the last folder is created when its parent is there
+        let fresh = root.join("fresh");
+        assert!(run(&opts(&fresh, vec![src.clone()]), None, &job()).is_ok());
+        assert!(log_of(&fresh).contains(" OK pc-"), "{}", log_of(&fresh));
+
+        // a bad name is logged too
+        let mut o = opts(&dir, vec![src.clone()]);
+        o.name = "a b".into();
+        assert!(run(&o, None, &job()).is_err());
+        assert!(log_of(&dir).lines().filter(|l| l.contains(" FAILED ")).count() >= 3);
+        // a failure before the run starts (a bad password file) is recorded by the caller
+        record_failure(&dir, &anyhow!("The password file x is empty."));
+        assert!(log_of(&dir).lines().last().unwrap().ends_with("FAILED The password file x is empty."));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_backups_own_files_are_never_backed_up() {
+        let root = tmp("self");
+        let src = root.join("Docs");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("a.txt"), b"one").unwrap();
+        // the backups are saved inside the folder being backed up
+        let dir = src.join("backups");
+        let r1 = run(&opts(&dir, vec![src.clone()]), None, &job()).unwrap();
+        let first = dir.join("pc-20200101T000000Z.tar.zst");
+        fs::rename(r1.path.unwrap(), &first).unwrap();
+        let r2 = run(&opts(&dir, vec![src.clone()]), None, &job()).unwrap();
+        let m = core::read_manifest(&r2.path.unwrap(), None).unwrap();
+        let names: Vec<&str> = m.entries.iter().map(|e| e.path.as_str()).collect();
+        assert!(names.iter().any(|n| n.ends_with("a.txt")), "{names:?}");
+        assert!(!names.iter().any(|n| n.contains("carryall-auto") || n.contains(".carryall-auto") || n.contains("pc-2020")), "{names:?}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_log_says_when_the_last_run_was_and_how_it_went() {
+        for t in [0u64, 951_782_400 /* 2000-02-29 */, 1_766_252_520, 1_800_000_000, 4_102_444_799] {
+            assert_eq!(parse_stamp(&core::stamp_utc(t)), Some(t), "{t}");
+        }
+        assert_eq!(parse_stamp("20261320T000000Z"), None);
+        assert_eq!(parse_stamp("nonsense"), None);
+        let root = tmp("lastrun");
+        assert_eq!(last_run(&root), None, "no log yet");
+        let log = "20261220T100000Z OK pc-1.tar.zst — 3 files saved.\n20261220T110000Z FAILED No space left on device (os error 28)\n20261220T110500Z SKIPPED Another automatic backup is still running.\n";
+        fs::write(root.join("carryall-auto.log"), log).unwrap();
+        let l = last_run(&root).unwrap();
+        assert!(!l.ok && l.text == "No space left on device (os error 28)", "{l:?}");
+        assert_eq!(l.at, parse_stamp("20261220T110000Z").unwrap());
+        fs::write(root.join("carryall-auto.log"), format!("{log}20261221T020000Z OK pc-2.tar.zst — 4 files saved.\n")).unwrap();
+        assert!(last_run(&root).unwrap().ok);
+        // a huge log is only read at its end
+        fs::write(root.join("carryall-auto.log"), format!("{}20261222T020000Z OK x — y\n", "20261221T020000Z OK pc — filler line\n".repeat(100_000))).unwrap();
+        assert_eq!(last_run(&root).unwrap().at, parse_stamp("20261222T020000Z").unwrap());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_repeating_failure_is_announced_once_in_a_while() {
+        let base = tmp("notice");
+        let dir = Path::new("backups-on-a-usb-drive");
+        assert!(should_notify(&base, dir), "the first failure is news");
+        assert!(!should_notify(&base, dir), "the same failure an hour later is not");
+        assert!(should_notify(&base, Path::new("another-folder")), "other backups are separate");
+        fs::remove_file(notified_marker(&base, dir)).unwrap(); // a good run in between
+        assert!(should_notify(&base, dir));
+        // a marker from long ago no longer counts
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(NOTIFY_EVERY + 60);
+        fs::File::options().write(true).open(notified_marker(&base, dir)).unwrap().set_modified(old).unwrap();
+        assert!(should_notify(&base, dir));
+        let _ = fs::remove_dir_all(&base);
     }
 }

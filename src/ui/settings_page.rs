@@ -11,7 +11,8 @@ use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
 
 enum SchedMsg {
-    List(Result<Vec<String>, String>),
+    /// What is scheduled, and how the newest automatic backup into the backup folder went.
+    List(Result<Vec<String>, String>, Option<crate::auto::LastRun>),
     Done(Result<String, String>),
 }
 
@@ -20,6 +21,9 @@ pub struct Sched {
     started: bool,
     busy: bool,
     list: Option<Result<Vec<String>, String>>,
+    last: Option<crate::auto::LastRun>,
+    /// How the newest add or remove ended (kept for the self-test).
+    done: Option<Result<String, String>>,
     rx: Option<Receiver<SchedMsg>>,
     open: bool,
     name: String,
@@ -33,7 +37,7 @@ pub struct Sched {
 
 impl Default for Sched {
     fn default() -> Self {
-        Sched { started: false, busy: false, list: None, rx: None, open: false, name: "carryall".into(), kind: 1, day: 6, at: "02:00".into(), incremental: true, password_file: None }
+        Sched { started: false, busy: false, list: None, last: None, done: None, rx: None, open: false, name: "carryall".into(), kind: 1, day: 6, at: "02:00".into(), incremental: true, password_file: None }
     }
 }
 
@@ -45,6 +49,39 @@ pub struct State {
 }
 
 impl State {
+    /// Self-test: the Settings page has been drawn and asked the scheduler what it has.
+    pub fn selftest_ready(&self) -> bool {
+        self.sched.started && !self.sched.busy && self.sched.rx.is_none() && self.sched.list.is_some()
+    }
+
+    /// Self-test: fill in the form and press "Start automatic backups", as a click does.
+    pub fn selftest_add(&mut self, ctx: &Context, name: &str, folders: &[PathBuf], out: &PathBuf) -> Result<(), String> {
+        let sc = &mut self.sched;
+        (sc.open, sc.name, sc.kind, sc.day, sc.at, sc.done) = (true, name.into(), 2, 6, "03:15".into(), None);
+        let n = form_to_schedule(sc, folders, Some(out), true).map_err(str::to_string)?;
+        spawn_add(ctx, sc, n);
+        Ok(())
+    }
+
+    /// Self-test: press "Remove" next to a schedule.
+    pub fn selftest_remove(&mut self, ctx: &Context, name: &str) {
+        self.sched.done = None;
+        spawn_remove(ctx, &mut self.sched, name.into());
+    }
+
+    /// Self-test: how the last add or remove ended, once the page has also refreshed its list.
+    pub fn selftest_result(&self) -> Option<&Result<String, String>> {
+        if self.sched.busy || self.sched.rx.is_some() { None } else { self.sched.done.as_ref() }
+    }
+
+    /// Self-test: the lines the page shows for what is scheduled.
+    pub fn selftest_list(&self) -> Vec<String> {
+        match &self.sched.list {
+            Some(Ok(v)) => v.clone(),
+            _ => Vec::new(),
+        }
+    }
+
     /// Screenshots: show the form for a new schedule.
     pub fn demo_open_schedule(&mut self) {
         self.sched.open = true;
@@ -55,14 +92,35 @@ impl State {
 
 const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
-fn spawn_list(ctx: &Context, sc: &mut Sched) {
+/// What the "Automatic backups" form asks for, as a schedule to create, or the one thing that is wrong with it.
+fn form_to_schedule(sc: &Sched, folders: &[PathBuf], out_dir: Option<&PathBuf>, apps: bool) -> Result<NewSchedule, &'static str> {
+    let every = match sc.kind {
+        0 => Every::Hourly,
+        1 => Every::Daily,
+        _ => Every::Weekly(sc.day),
+    };
+    if !schedule::valid_name(&sc.name) {
+        return Err("The name may only have letters, digits, - and _.");
+    }
+    if folders.is_empty() {
+        return Err("Tick at least one folder on the Back up page.");
+    }
+    let Some(dir) = out_dir else { return Err("Choose where to save backups on the Back up page.") };
+    let Ok((hour, minute)) = schedule::parse_at(every, sc.at.trim()) else {
+        return Err(if sc.kind == 0 { "The minute must be a number from 0 to 59." } else { "The time must look like 02:30." });
+    };
+    Ok(NewSchedule { name: sc.name.clone(), dir: dir.clone(), dirs: folders.to_vec(), every, hour, minute, incremental: sc.incremental, full_every: 7, apps, password_file: sc.password_file.clone() })
+}
+
+fn spawn_list(ctx: &Context, sc: &mut Sched, backups: Option<PathBuf>) {
     let (tx, rx) = channel();
     sc.rx = Some(rx);
     sc.busy = true;
     let c = ctx.clone();
     std::thread::spawn(move || {
         let r = schedule::detect_backend().and_then(schedule::list).map_err(|e| format!("{e:#}"));
-        let _ = tx.send(SchedMsg::List(r));
+        let last = backups.and_then(|d| crate::auto::last_run(&d));
+        let _ = tx.send(SchedMsg::List(r, last));
         c.request_repaint();
     });
 }
@@ -100,14 +158,16 @@ impl App {
         // results of the scheduler thread
         if let Some(rx) = &self.settings_state.sched.rx {
             match rx.try_recv() {
-                Ok(SchedMsg::List(r)) => {
+                Ok(SchedMsg::List(r, last)) => {
                     self.settings_state.sched.list = Some(r);
+                    self.settings_state.sched.last = last;
                     self.settings_state.sched.rx = None;
                     self.settings_state.sched.busy = false;
                 }
                 Ok(SchedMsg::Done(r)) => {
                     self.settings_state.sched.rx = None;
                     self.settings_state.sched.busy = false;
+                    self.settings_state.sched.done = Some(r.clone());
                     match r {
                         Ok(m) => {
                             toast = Some((Tone::Ok, m));
@@ -115,7 +175,7 @@ impl App {
                         }
                         Err(e) => toast = Some((Tone::Err, e)),
                     }
-                    spawn_list(ctx, &mut self.settings_state.sched);
+                    spawn_list(ctx, &mut self.settings_state.sched, self.settings.out_dir.clone());
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
                 Err(_) => {
@@ -126,11 +186,12 @@ impl App {
         }
         if !self.settings_state.sched.started {
             self.settings_state.sched.started = true;
-            if self.demo.is_some() || self.selftest.is_some() {
-                // screenshots and the self-test never look at the real scheduler
+            if self.demo.is_some() || self.selftest.as_ref().is_some_and(|t| !t.schedule()) {
+                // screenshots and the self-test never look at the real scheduler (unless it is the self-test of the scheduler)
                 self.settings_state.sched.list = Some(Ok(vec!["carryall  (daily at 02:00)".to_string()]));
+                self.settings_state.sched.last = Some(crate::auto::LastRun { at: core::now_unix().saturating_sub(3 * 3600), ok: true, text: "2,410 files (1.9 GB) are covered. 14 new or changed (31.2 MB) were saved as a 28.4 MB archive; the rest stay in the earlier backups this one builds on.".into() });
             } else {
-                spawn_list(ctx, &mut self.settings_state.sched);
+                spawn_list(ctx, &mut self.settings_state.sched, self.settings.out_dir.clone());
             }
         }
         let s = &mut self.settings;
@@ -196,8 +257,12 @@ impl App {
                 }
                 Some(Ok(items)) => {
                     for it in items {
+                        let (head, warning) = match it.split_once(schedule::WARNING) {
+                            Some((h, w)) => (h, Some(w)),
+                            None => (it.as_str(), None),
+                        };
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(it.as_str()).color(p.text));
+                            ui.label(RichText::new(head).color(p.text));
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 let name = it.split_whitespace().next().unwrap_or("").to_string();
                                 if widgets::button_i(ui, "Remove", Btn::Danger, !sc.busy && !name.is_empty(), Some(Icon::Trash)).clicked() {
@@ -205,8 +270,22 @@ impl App {
                                 }
                             });
                         });
+                        if let Some(w) = warning {
+                            ui.label(RichText::new(format!("Warning: {w}")).size(12.5).color(p.warn));
+                        }
                     }
                 }
+            }
+            if matches!(&sc.list, Some(Ok(items)) if !items.is_empty()) {
+                // Nobody watches a scheduled run, so say how the newest one went.
+                let (text, tone) = match &sc.last {
+                    None => ("No automatic backup has been saved into the backup folder yet.".to_string(), p.muted),
+                    Some(l) if !l.ok => (format!("The last automatic backup failed {}: {}", util::ago(l.at), l.text), p.warn),
+                    Some(l) if core::now_unix().saturating_sub(l.at) > 8 * 86_400 => (format!("The last automatic backup was {}. Check that this computer was on and that the schedule above still works.", util::ago(l.at)), p.warn),
+                    Some(l) => (format!("Last automatic backup {}: {}", util::ago(l.at), l.text), p.muted),
+                };
+                ui.add_space(2.0);
+                ui.label(RichText::new(text).size(12.5).color(tone));
             }
             ui.add_space(4.0);
             if !sc.open {
@@ -263,33 +342,17 @@ impl App {
                 });
                 ui.label(RichText::new("A password file is a text file whose first line is the password, readable only by you. Nobody is there to type it when a scheduled backup runs, and anyone who can read the file can open those backups.").size(12.0).color(p.faint));
                 ui.add_space(6.0);
-                let time = schedule::parse_time(&if sc.kind == 0 { format!("00:{}", sc.at.trim().trim_start_matches("00:")) } else { sc.at.clone() });
-                let problem = if !schedule::valid_name(&sc.name) {
-                    Some("The name may only have letters, digits, - and _.")
-                } else if folders.is_empty() {
-                    Some("Tick at least one folder on the Back up page.")
-                } else if s.out_dir.is_none() {
-                    Some("Choose where to save backups on the Back up page.")
-                } else if time.is_err() {
-                    Some("The time must look like 02:30.")
-                } else {
-                    None
-                };
+                let form = form_to_schedule(sc, &folders, s.out_dir.as_ref(), s.include_apps);
                 ui.horizontal(|ui| {
-                    if widgets::button_i(ui, "Start automatic backups", Btn::Primary, problem.is_none() && !sc.busy, Some(Icon::Check)).clicked() {
-                        if let (Ok((hour, minute)), Some(dir)) = (time, s.out_dir.clone()) {
-                            let every = match sc.kind {
-                                0 => Every::Hourly,
-                                1 => Every::Daily,
-                                _ => Every::Weekly(sc.day),
-                            };
-                            sched_add = Some(NewSchedule { name: sc.name.clone(), dir, dirs: folders.clone(), every, hour, minute, incremental: sc.incremental, full_every: 7, apps: s.include_apps, password_file: sc.password_file.clone() });
+                    if widgets::button_i(ui, "Start automatic backups", Btn::Primary, form.is_ok() && !sc.busy, Some(Icon::Check)).clicked() {
+                        if let Ok(n) = &form {
+                            sched_add = Some(n.clone());
                         }
                     }
                     if widgets::button(ui, "Cancel", Btn::Ghost, true).clicked() {
                         sched_open = Some(false);
                     }
-                    if let Some(m) = problem {
+                    if let Err(m) = form {
                         ui.label(RichText::new(m).size(12.5).color(p.warn));
                     }
                 });
@@ -402,5 +465,51 @@ impl App {
         if shortcuts {
             self.shortcuts_open = true;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn form(kind: u8, at: &str) -> Sched {
+        Sched { kind, at: at.into(), ..Sched::default() }
+    }
+
+    #[test]
+    fn the_form_becomes_the_same_schedule_the_command_line_makes() {
+        let folders = vec![PathBuf::from("Docs")];
+        let out = PathBuf::from("Backups");
+        let n = form_to_schedule(&form(1, "02:00"), &folders, Some(&out), true).unwrap();
+        assert_eq!((n.every, n.hour, n.minute, n.name.as_str(), n.full_every, n.incremental, n.apps), (Every::Daily, 2, 0, "carryall", 7, true, true));
+        // hourly takes the minute alone or as the form's old 00:MM
+        for (text, minute) in [("30", 30), ("00:30", 30), (" 5 ", 5), ("0", 0)] {
+            let n = form_to_schedule(&form(0, text), &folders, Some(&out), false).unwrap();
+            assert_eq!((n.every, n.minute, n.apps), (Every::Hourly, minute, false), "{text:?}");
+        }
+        let mut weekly = form(2, "23:59");
+        weekly.day = 3;
+        assert_eq!(form_to_schedule(&weekly, &folders, Some(&out), true).unwrap().every, Every::Weekly(3));
+        // each mistake says what is wrong
+        assert!(form_to_schedule(&form(0, "60"), &folders, Some(&out), true).unwrap_err().contains("0 to 59"));
+        assert!(form_to_schedule(&form(1, "2:5x"), &folders, Some(&out), true).unwrap_err().contains("02:30"));
+        assert!(form_to_schedule(&form(1, "24:00"), &folders, Some(&out), true).is_err());
+        assert!(form_to_schedule(&form(1, "02:00"), &[], Some(&out), true).unwrap_err().contains("Tick at least one folder"));
+        assert!(form_to_schedule(&form(1, "02:00"), &folders, None, true).unwrap_err().contains("where to save"));
+        let mut bad = form(1, "02:00");
+        bad.name = "my backups".into();
+        assert!(form_to_schedule(&bad, &folders, Some(&out), true).unwrap_err().contains("letters, digits"));
+        // and the schedule it describes is the command a scheduler runs, with a password file when one is chosen
+        let dir = std::env::temp_dir().join(format!("pb-form-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("Docs")).unwrap();
+        let mut n = form_to_schedule(&form(1, "02:00"), &[dir.join("Docs")], Some(&dir.join("out")), true).unwrap();
+        let spec = schedule::make_spec(&n).unwrap();
+        assert_eq!(&spec.args[..2], ["auto-backup", "--dir"], "{:?}", spec.args);
+        assert!(spec.args.iter().any(|a| a == "--name") && !spec.args.iter().any(|a| a == "--password-file" || a == "--no-incremental" || a == "--no-apps"));
+        n.incremental = false;
+        n.apps = false;
+        let spec = schedule::make_spec(&n).unwrap();
+        assert!(spec.args.iter().any(|a| a == "--no-incremental") && spec.args.iter().any(|a| a == "--no-apps"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

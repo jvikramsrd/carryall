@@ -193,14 +193,28 @@ pub struct SelfTest {
     dir: PathBuf,
     step: u32,
     started: Instant,
+    /// `CARRYALL_SELFTEST_SCHEDULE=1`: afterwards also set up and remove a real schedule through the Settings page
+    /// (it exists for a few seconds, under a name of its own).
+    schedule: bool,
 }
+
+const SELFTEST_SCHEDULE: &str = "carryallselftest";
 
 const SELFTEST_PW: &str = "selftest-password-123";
 
 impl SelfTest {
     pub fn from_env() -> Option<SelfTest> {
-        std::env::var_os("CARRYALL_SELFTEST").map(|d| SelfTest { dir: PathBuf::from(d), step: 0, started: Instant::now() })
+        std::env::var_os("CARRYALL_SELFTEST").map(|d| SelfTest { dir: PathBuf::from(d), step: 0, started: Instant::now(), schedule: std::env::var_os("CARRYALL_SELFTEST_SCHEDULE").is_some() })
     }
+
+    pub fn schedule(&self) -> bool {
+        self.schedule
+    }
+}
+
+/// Do not leave the self-test's schedule behind when something went wrong.
+fn remove_selftest_schedule() {
+    let _ = crate::schedule::detect_backend().and_then(|b| crate::schedule::remove(SELFTEST_SCHEDULE, b));
 }
 
 fn fail(msg: &str) -> ! {
@@ -273,7 +287,7 @@ impl App {
                 t.step = 3;
                 self.spawn(ctx, Kind::Restore, "Restoring your files", None, move |job| crate::core::restore(&opts, job));
             }
-            _ => {
+            3 => {
                 match &self.result {
                     Some(r) if r.ok => println!("selftest: restore ok: {}", r.message),
                     Some(r) => fail(&format!("restore failed: {}", r.message)),
@@ -303,6 +317,52 @@ impl App {
                     fail(&format!("expected 40 files, compared {n}"));
                 }
                 println!("SELFTEST OK ({n} files restored byte-for-byte)");
+                if !t.schedule {
+                    std::process::exit(0);
+                }
+                t.step = 4;
+            }
+            // The scheduler, through the Settings page: add a schedule, see it listed, remove it, see it gone.
+            4 => {
+                t.step = 5;
+                self.go(ctx, Page::Settings);
+            }
+            5 => {
+                if self.settings_state.selftest_ready() {
+                    println!("selftest: scheduling {SELFTEST_SCHEDULE}");
+                    if let Err(e) = self.settings_state.selftest_add(ctx, SELFTEST_SCHEDULE, &[src.join("Docs")], &out) {
+                        fail(&format!("the schedule form refused: {e}"));
+                    }
+                    t.step = 6;
+                }
+            }
+            6 => {
+                let Some(done) = self.settings_state.selftest_result().cloned() else { return };
+                match done {
+                    Ok(m) => println!("selftest: schedule added: {m}"),
+                    Err(e) => fail(&format!("adding the schedule failed: {e}")),
+                }
+                if !self.settings_state.selftest_list().iter().any(|l| l.starts_with(SELFTEST_SCHEDULE)) {
+                    remove_selftest_schedule();
+                    fail("the new schedule is not in the list the page shows");
+                }
+                println!("selftest: the page lists it: {}", self.settings_state.selftest_list().join(" | "));
+                self.settings_state.selftest_remove(ctx, SELFTEST_SCHEDULE);
+                t.step = 7;
+            }
+            _ => {
+                let Some(done) = self.settings_state.selftest_result().cloned() else { return };
+                match done {
+                    Ok(m) => println!("selftest: schedule removed: {m}"),
+                    Err(e) => {
+                        remove_selftest_schedule();
+                        fail(&format!("removing the schedule failed: {e}"))
+                    }
+                }
+                if self.settings_state.selftest_list().iter().any(|l| l.starts_with(SELFTEST_SCHEDULE)) {
+                    fail("the schedule is still in the list after removing it");
+                }
+                println!("SELFTEST SCHEDULE OK (added, listed, removed through the Settings page)");
                 std::process::exit(0);
             }
         }

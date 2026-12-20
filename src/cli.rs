@@ -242,17 +242,18 @@ pub struct PlanArgs {
 
 static PASSWORD_FILE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
-fn password() -> Option<String> {
+fn password_checked() -> Result<Option<String>> {
     if let Some(f) = PASSWORD_FILE.get() {
-        return match crate::auto::read_password_file(f) {
-            Ok(p) => Some(p),
-            Err(e) => {
-                eprintln!("error: {e:#}");
-                std::process::exit(2);
-            }
-        };
+        return crate::auto::read_password_file(f).map(Some);
     }
-    std::env::var("CARRYALL_PASSWORD").ok().filter(|p| !p.is_empty())
+    Ok(std::env::var("CARRYALL_PASSWORD").ok().filter(|p| !p.is_empty()))
+}
+
+fn password() -> Option<String> {
+    password_checked().unwrap_or_else(|e| {
+        eprintln!("error: {e:#}");
+        std::process::exit(2);
+    })
 }
 
 struct Runner {
@@ -433,8 +434,14 @@ pub fn run(cli: Cli) -> Result<()> {
             let mut ex = if no_default_excludes { Vec::new() } else { core::default_excludes() };
             ex.extend(excludes);
             let r = runner();
+            // nobody reads the screen of a scheduled run: a password file that cannot be read goes in the log too
+            let pw = password_checked().unwrap_or_else(|e| {
+                crate::auto::record_failure(&dir, &e);
+                eprintln!("error: {e:#}");
+                std::process::exit(2);
+            });
             let o = crate::auto::AutoOptions { dir, name, dirs, incremental: !no_incremental, full_every, level, excludes: ex, apps: !no_apps };
-            let res = crate::auto::run(&o, password(), &r.job);
+            let res = crate::auto::run(&o, pw, &r.job);
             r.finish();
             println!("{}", res?.message);
         }
