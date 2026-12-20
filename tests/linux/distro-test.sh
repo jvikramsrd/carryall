@@ -85,6 +85,14 @@ if [ "$MGR" = pacman ] && [ ! -d /etc/pacman.d/gnupg/private-keys-v1.d ]; then
   pacman-key --init >/dev/null 2>&1 && pacman-key --populate archlinux >/dev/null 2>&1 && note "initialised the pacman keyring"
 fi
 need_tools
+# The openSUSE container image ships busybox-gawk as its awk. It conflicts with the real gawk that
+# desktop-file-utils (needed by Firefox, Kate and others) pulls in, so zypper refuses those installs.
+# A normal openSUSE system has gawk, so give the test machine one. Left as it was, Carryall reports
+# the conflict itself: it lists those apps as failed and prints zypper's own message.
+if [ "$MGR" = zypper ] && rpm -q busybox-gawk >/dev/null 2>&1; then
+  note "replacing the image's busybox-gawk with gawk (the two conflict, and Firefox and Kate need gawk)"
+  zypper -n -q install --force-resolution gawk >/dev/null 2>&1 || bad "could not replace busybox-gawk with gawk"
+fi
 
 # ---------------------------------------------------------------- 1. detection
 check "binary runs" "$PB" --version
