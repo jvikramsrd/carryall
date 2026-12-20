@@ -149,7 +149,7 @@ Carryall uses the scheduler your computer already has instead of running a backg
 |---|---|---|
 | Linux with systemd | a systemd *user* timer | `Persistent=true`: a backup missed while the computer was off runs when it is next on |
 | Linux without systemd | your user crontab | one line tagged `# carryall:<name>`; cron does not catch up on missed runs |
-| Windows | Task Scheduler (`schtasks`), under `Carryall\<name>` | created with the task's default settings |
+| Windows | Task Scheduler, under `Carryall\<name>` | runs as you while you are signed in, **also on battery power**; a backup missed while the PC was off or asleep runs as soon as it can |
 
 ```sh
 carryall schedule add docs --dir ~/Backups --every daily --at 02:00 --password-file ~/.carryall-pw ~/Documents ~/Pictures
@@ -173,8 +173,12 @@ What to know:
   without a password file says plainly that its backups will **not** be encrypted.
 - **Failures are only written to the log.** There is no email or notification; look at `carryall-auto.log` now and then.
 - The computer has to be on at the scheduled time (except for the systemd catch-up above).
-- On Windows the Task Scheduler entry could only be checked by printing the command it would run; a real task was not
-  created during testing.
+- **Windows tasks made by v0.1.1 or earlier do not run on battery power and never catch up a missed run.** They were
+  registered with Windows' defaults (*don't start on battery*, *stop on battery*, *don't run a missed start*), which on a
+  laptop means no backups while unplugged. This is fixed on `main` and in releases after v0.1.1: run `carryall schedule
+  add` again with the same name (or save the schedule again in Settings) and the old task is replaced.
+- On Windows the task runs only while you are signed in. `schedule remove` also removes the empty `Carryall` folder in
+  Task Scheduler once the last task is gone.
 
 ## Your list of apps, with or without installing
 
@@ -426,7 +430,13 @@ code in this repository (version 0.1.1).
   session and in an X11 session; all ten screens render on Debian, Fedora and openSUSE under software OpenGL. The Linux
   GUI uses 205 to 245 MB of memory in those runs. That is software rendering inside WSL, not a native desktop.
 - *Windows*: the generated PowerShell script for a Linux app list was dry-run against the real winget catalog (10 of
-  10 succeeded), and `schedule add --print` prints the exact `schtasks` command it would run.
+  10 succeeded), and `schedule add --print` prints the task definition it would register.
+- *A real Windows scheduled task*, on the development PC (Windows 11, running on battery for part of the test), using
+  the release exe: a daily task made by `schedule add` fired on its own at the set time and made an encrypted
+  incremental backup on top of an earlier one, and that chain verified and restored byte for byte. Hourly and weekly
+  tasks were accepted by Windows with the right triggers and next run times, and `schedule remove` removed all of them.
+  The first attempt found the battery bug described under *Automatic backups*: the task was skipped while on battery
+  and stayed "Queued"; with the settings changed, the same task ran.
 - *Security*: an archive with an entry named `../.bashrc-test` is refused and nothing is written outside the destination;
   `cargo audit` reports no known vulnerabilities (see [SECURITY.md](SECURITY.md)).
 - *CI*: the GitHub Actions workflow runs on every push (build and tests on Windows and Linux, the static build, the
@@ -452,8 +462,10 @@ code in this repository (version 0.1.1).
   workflow includes Alpine, but it is allowed to fail.
 - **Real installs through winget and Flatpak.** Dry runs and availability checks were run; installing dozens of large
   apps was not.
-- **A real Windows scheduled task.** `schedule add` was only run with `--print` on Windows, and a systemd timer was
-  checked with `systemd-analyze` and by running `auto-backup` by hand, not left running to see it fire on its own.
+- **A missed run being caught up.** On Windows the catch-up setting is registered and read back, but the PC was not
+  switched off or put to sleep over a scheduled time to see the backup run afterwards. A Linux systemd timer was
+  checked with `systemd-analyze` and by running `auto-backup` by hand, not left running to see it fire on its own, and
+  the schedule switch in the Linux GUI was not tried.
 - **Settings folder paths** for the 16 known apps come from each app's documented location. Apart from qBittorrent and
   VLC on the Windows PC used for development they were never checked against a real installation (a folder that does
   not exist is simply not offered).

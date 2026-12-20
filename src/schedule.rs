@@ -2,7 +2,8 @@
 //!
 //! * Linux: a systemd *user* timer (runs missed backups after the computer was off: `Persistent=true`), or a cron
 //!   line where systemd user units are not available.
-//! * Windows: a Task Scheduler task that runs as you, while you are signed in.
+//! * Windows: a Task Scheduler task that runs as you, while you are signed in, also on battery power, and that
+//!   runs a missed backup as soon as it can (the computer was off or asleep at that time).
 //!
 //! Nothing here runs a backup itself, and nothing is changed except the one task named `carryall-<name>`
 //! (`Carryall\<name>` on Windows). Every value that ends up in a unit file, crontab line or task is quoted for
@@ -21,6 +22,9 @@ pub enum Every {
     /// 0 = Monday … 6 = Sunday
     Weekly(u8),
 }
+
+/// The day names of a Task Scheduler XML file, Monday first.
+const DAY_ELEMENTS: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 
 const DAYS: [(&str, &str, &str); 7] = [("mon", "Mon", "MON"), ("tue", "Tue", "TUE"), ("wed", "Wed", "WED"), ("thu", "Thu", "THU"), ("fri", "Fri", "FRI"), ("sat", "Sat", "SAT"), ("sun", "Sun", "SUN")];
 
@@ -44,6 +48,19 @@ pub fn parse_time(s: &str) -> Result<(u32, u32)> {
         bail!("The time must look like 02:30 (24 hours).");
     }
     Ok((h, m))
+}
+
+/// The `--at` value of a schedule. It is "HH:MM"; for an hourly schedule a bare minute ("30") is accepted too, since
+/// only the minute counts there.
+pub fn parse_at(every: Every, s: &str) -> Result<(u32, u32)> {
+    if every == Every::Hourly && !s.contains(':') {
+        let m: u32 = s.trim().parse().map_err(|_| anyhow!("For an hourly schedule, --at is the minute past each hour, for example 30."))?;
+        if m > 59 {
+            bail!("For an hourly schedule, --at is the minute past each hour, from 0 to 59.");
+        }
+        return Ok((0, m));
+    }
+    parse_time(s)
 }
 
 pub fn valid_name(n: &str) -> bool {
@@ -111,7 +128,7 @@ pub fn sh_quote(arg: &str) -> Result<String> {
     Ok(format!("'{}'", clean(arg)?.replace('\'', "'\\''")))
 }
 
-/// A Windows command-line word for the Task Scheduler's `/TR`. `"` and `%` cannot be represented safely there.
+/// A Windows command-line word for a Task Scheduler action. `"` and `%` cannot be represented safely there.
 pub fn win_quote(arg: &str) -> Result<String> {
     let a = clean(arg)?;
     if a.contains('"') || a.contains('%') {
@@ -179,28 +196,100 @@ pub fn cron_line(s: &Spec) -> Result<String> {
     Ok(format!("{when} {} # carryall:{}", cmd.replace('%', "\\%"), s.name))
 }
 
-/// The arguments for `schtasks /Create`.
-pub fn schtasks_create_args(s: &Spec) -> Result<Vec<String>> {
+/// The day a Task Scheduler trigger "starts". It is long past on purpose: the trigger's time of day and weekday decide
+/// when it runs, and a start in the past works the same in every time zone.
+const TASK_START_DATE: &str = "2000-01-01";
+
+/// Text for an XML element: `&`, `<` and `>` made literal.
+fn xml_text(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+/// The Task Scheduler definition (an XML document) of a schedule, for `schtasks /Create /XML`.
+///
+/// `schtasks /Create` with command-line switches cannot change a task's *conditions*, and its defaults are wrong for
+/// a backup: do not start on battery power, stop when the computer switches to battery, and do not run a start that
+/// was missed. On a laptop that means no backups while unplugged. So the task is written out in full, with those
+/// three switched off. `start_date` is the day the schedule begins, as `YYYY-MM-DD`.
+pub fn task_xml(s: &Spec, start_date: &str) -> Result<String> {
     if !valid_name(&s.name) {
         bail!("The schedule name may only contain letters, digits, '-' and '_'.");
     }
-    let mut tr = win_quote(&s.exe.to_string_lossy())?;
-    for a in &s.args {
-        tr.push(' ');
-        tr.push_str(&win_quote(a)?);
+    if start_date.len() != 10 || !start_date.chars().all(|c| c.is_ascii_digit() || c == '-') {
+        bail!("Internal error: the start date {start_date:?} is not YYYY-MM-DD.");
     }
-    if tr.chars().count() > 261 {
-        bail!("The command is {} characters long, but Windows Task Scheduler accepts at most 261. Use shorter folder paths.", tr.chars().count());
+    let command = win_quote(&s.exe.to_string_lossy())?;
+    let args = s.args.iter().map(|a| win_quote(a)).collect::<Result<Vec<_>>>()?.join(" ");
+    if command.chars().count() > 260 {
+        bail!("The path of the program is {} characters long, but Windows Task Scheduler accepts at most 260. Move Carryall to a shorter folder.", command.chars().count());
     }
-    let mut v: Vec<String> = vec!["/Create".into(), "/TN".into(), format!("Carryall\\{}", s.name), "/TR".into(), tr];
-    let at = format!("{:02}:{:02}", s.hour, s.minute);
-    match s.every {
-        Every::Hourly => v.extend(["/SC", "HOURLY", "/MO", "1", "/ST"].map(String::from).into_iter().chain([format!("00:{:02}", s.minute)])),
-        Every::Daily => v.extend(["/SC", "DAILY", "/ST"].map(String::from).into_iter().chain([at])),
-        Every::Weekly(d) => v.extend(["/SC", "WEEKLY", "/D"].map(String::from).into_iter().chain([DAYS[d as usize % 7].2.to_string(), "/ST".to_string(), at])),
+    if args.chars().count() > 30_000 {
+        bail!("The folders and options are too long for Windows Task Scheduler. Use fewer or shorter folder paths.");
     }
-    v.push("/F".into());
-    Ok(v)
+    let by_day = "<ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay>".to_string();
+    let (hour, repetition, calendar) = match s.every {
+        // every hour, from 00:MM until the end of the day; the trigger starts again the next day
+        Every::Hourly => (0, "<Repetition><Interval>PT1H</Interval><Duration>P1D</Duration></Repetition>", by_day),
+        Every::Daily => (s.hour, "", by_day),
+        Every::Weekly(d) => (s.hour, "", format!("<ScheduleByWeek><DaysOfWeek><{} /></DaysOfWeek><WeeksInterval>1</WeeksInterval></ScheduleByWeek>", DAY_ELEMENTS[d as usize % 7])),
+    };
+    let start = format!("{start_date}T{hour:02}:{:02}:00", s.minute);
+    Ok(format!(
+        r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>Carryall automatic backup {name}. Created by Carryall; remove it with: carryall schedule remove {name}</Description>
+  </RegistrationInfo>
+  <Triggers>
+    <CalendarTrigger>
+      {repetition}
+      <StartBoundary>{start}</StartBoundary>
+      <Enabled>true</Enabled>
+      {calendar}
+    </CalendarTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>false</Hidden>
+    <RunOnlyIfIdle>false</RunOnlyIfIdle>
+    <WakeToRun>false</WakeToRun>
+    <ExecutionTimeLimit>PT24H</ExecutionTimeLimit>
+    <Priority>7</Priority>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>{command}</Command>
+      <Arguments>{args}</Arguments>
+    </Exec>
+  </Actions>
+</Task>
+"#,
+        name = s.name,
+        command = xml_text(&command),
+        args = xml_text(&args),
+    ))
+}
+
+/// The bytes of a task file: UTF-16 little endian with a byte order mark, which is what `schtasks /XML` reads.
+fn utf16_file(xml: &str) -> Vec<u8> {
+    let mut b = vec![0xFF, 0xFE];
+    for u in xml.encode_utf16() {
+        b.extend(u.to_le_bytes());
+    }
+    b
 }
 
 // ---------------------------------------------------------------------------
@@ -289,16 +378,20 @@ pub fn add(s: &Spec, backend: Backend, print_only: bool) -> Result<String> {
             Ok(format!("Scheduled with {}. Cron only runs while the computer is on at that time; a missed backup is not repeated.", backend.label()))
         }
         Backend::Schtasks => {
-            let args = schtasks_create_args(s)?;
+            let xml = task_xml(s, TASK_START_DATE)?;
+            let task = format!("Carryall\\{}", s.name);
             if print_only {
-                // as it would be typed in a command prompt: inner quotes are escaped with a backslash
-                return Ok(format!("schtasks {}", args.iter().map(|a| if a.contains([' ', '"']) { format!("\"{}\"", a.replace('"', "\\\"")) } else { a.clone() }).collect::<Vec<_>>().join(" ")));
+                return Ok(format!("schtasks /Create /TN {task} /XML task.xml /F\n\nwhere task.xml is:\n{xml}"));
             }
-            let out = Command::new("schtasks").args(&args).output().context("running schtasks")?;
+            let file = std::env::temp_dir().join(format!("carryall-task-{}-{}.xml", std::process::id(), s.name));
+            std::fs::write(&file, utf16_file(&xml)).context("writing the task file")?;
+            let out = Command::new("schtasks").args(["/Create", "/TN", &task, "/XML"]).arg(&file).arg("/F").output();
+            let _ = std::fs::remove_file(&file);
+            let out = out.context("running schtasks")?;
             if !out.status.success() {
                 bail!("Task Scheduler refused the task: {}", String::from_utf8_lossy(&out.stderr).trim());
             }
-            Ok(format!("Scheduled with {} (Carryall\\{}). It runs as you while you are signed in.", backend.label(), s.name))
+            Ok(format!("Scheduled with {} ({task}). It runs as you while you are signed in, also on battery power; if the computer was off at that time, it runs the backup as soon as it can.", backend.label()))
         }
     }
 }
@@ -338,6 +431,9 @@ pub fn remove(name: &str, backend: Backend) -> Result<String> {
             if !out.status.success() {
                 bail!("Could not remove the task: {}", String::from_utf8_lossy(&out.stderr).trim());
             }
+            // Tidy up: remove the now empty "Carryall" folder. Windows refuses ("The directory is not empty") while
+            // another task is still in it, so this cannot remove anything else; a failure is of no interest.
+            let _ = Command::new("schtasks").args(["/Delete", "/TN", "\\Carryall", "/F"]).output();
             Ok(format!("Removed the schedule {name}. Backups already made were not touched."))
         }
     }
@@ -445,6 +541,13 @@ mod tests {
         for bad in ["24:00", "12:60", "1230", "a:b", "", "-1:00"] {
             assert!(parse_time(bad).is_err(), "{bad}");
         }
+        // hourly: only the minute counts, and it may be given alone
+        assert_eq!(parse_at(Every::Hourly, "30").unwrap(), (0, 30));
+        assert_eq!(parse_at(Every::Hourly, "05:45").unwrap(), (5, 45));
+        for bad in ["60", "x", "-1", ""] {
+            assert!(parse_at(Every::Hourly, bad).is_err(), "{bad}");
+        }
+        assert!(parse_at(Every::Daily, "30").is_err());
         assert_eq!(parse_every("Daily").unwrap(), Every::Daily);
         assert_eq!(parse_every("hourly").unwrap(), Every::Hourly);
         assert_eq!(parse_every("mon").unwrap(), Every::Weekly(0));
@@ -506,24 +609,38 @@ mod tests {
     }
 
     #[test]
-    fn windows_tasks_are_quoted_and_limited() {
+    fn windows_tasks_run_on_battery_catch_up_and_are_quoted() {
         let mut s = spec(&["auto-backup", "--dir", "D:\\My Backups\\", "--name", "docs"]);
         s.exe = PathBuf::from("C:\\Program Files\\Carryall\\carryall.exe");
-        let a = schtasks_create_args(&s).unwrap();
-        assert_eq!(&a[..3], ["/Create", "/TN", "Carryall\\docs"]);
-        assert_eq!(a[4], "\"C:\\Program Files\\Carryall\\carryall.exe\" auto-backup --dir \"D:\\My Backups\\\\\" --name docs");
-        assert!(a.windows(2).any(|w| w == ["/SC", "DAILY"]) && a.windows(2).any(|w| w == ["/ST", "02:30"]) && a.last().unwrap() == "/F");
+        let x = task_xml(&s, "2026-12-20").unwrap();
+        // the three defaults of `schtasks /Create` that would stop a laptop from backing up
+        assert!(x.contains("<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>"));
+        assert!(x.contains("<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>"));
+        assert!(x.contains("<StartWhenAvailable>true</StartWhenAvailable>"));
+        assert!(x.contains("<LogonType>InteractiveToken</LogonType>") && x.contains("<RunLevel>LeastPrivilege</RunLevel>"));
+        assert!(x.contains("<Command>\"C:\\Program Files\\Carryall\\carryall.exe\"</Command>"));
+        assert!(x.contains("<Arguments>auto-backup --dir \"D:\\My Backups\\\\\" --name docs</Arguments>"));
+        assert!(x.contains("<StartBoundary>2026-12-20T02:30:00</StartBoundary>") && x.contains("<DaysInterval>1</DaysInterval>") && !x.contains("<Repetition>"));
         s.every = Every::Weekly(4);
-        let a = schtasks_create_args(&s).unwrap();
-        assert!(a.windows(2).any(|w| w == ["/SC", "WEEKLY"]) && a.windows(2).any(|w| w == ["/D", "FRI"]));
+        let x = task_xml(&s, "2026-12-20").unwrap();
+        assert!(x.contains("<DaysOfWeek><Friday /></DaysOfWeek>") && x.contains("T02:30:00</StartBoundary>"));
         s.every = Every::Hourly;
-        assert!(schtasks_create_args(&s).unwrap().windows(2).any(|w| w == ["/ST", "00:30"]));
+        let x = task_xml(&s, "2026-12-20").unwrap();
+        assert!(x.contains("<Interval>PT1H</Interval>") && x.contains("<StartBoundary>2026-12-20T00:30:00</StartBoundary>"));
+        // values that are special in XML or in a Windows command line
         for bad in ["a\"b", "100%", "a\nb"] {
             assert!(win_quote(bad).is_err(), "{bad:?}");
         }
         assert_eq!(win_quote("a&b").unwrap(), "\"a&b\"");
-        let long = spec(&[&"x".repeat(300)]);
-        assert!(schtasks_create_args(&long).unwrap_err().to_string().contains("261"));
+        let amp = task_xml(&spec(&["a&b<c>"]), "2026-12-20").unwrap();
+        assert!(amp.contains("<Arguments>\"a&amp;b&lt;c&gt;\"</Arguments>"), "{amp}");
+        let mut long = spec(&[]);
+        long.exe = PathBuf::from(format!("C:\\{}", "x".repeat(300)));
+        assert!(task_xml(&long, "2026-12-20").unwrap_err().to_string().contains("260"));
+        assert!(task_xml(&s, "tomorrow").is_err());
+        // the file the scheduler reads: UTF-16 little endian with a byte order mark
+        assert_eq!(&utf16_file("<a>é")[..6], [0xFF, 0xFE, b'<', 0, b'a', 0]);
+        assert!(utf16_file("é").ends_with(&[0xE9, 0x00]));
     }
 
     #[test]
