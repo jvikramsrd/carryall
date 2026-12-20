@@ -1,0 +1,6 @@
+# Catalog apps that a distribution genuinely does not offer, and that have no Flatpak, Snap or
+# alternative to fall back on. The distro test fails on any *other* gap, so a mistyped package
+# name or a package a distro dropped is caught, while these long-standing ones are not noise.
+#
+# distro-id   catalog-id   why
+almalinux     syncthing    not in AlmaLinux 9 AppStream or EPEL 9

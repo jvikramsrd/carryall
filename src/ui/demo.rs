@@ -1,0 +1,281 @@
+//! Screenshot mode: `CARRYALL_SCREENSHOTS=<dir> carryall` stages each page
+//! with made-up sample data, saves a PNG of the real window, then exits.
+//! Settings are neither read from nor written to disk in this mode.
+
+use super::{App, Kind, Page, Running};
+use crate::apps::{InstalledApp, Inventory};
+use crate::core::{BackupRecord, Header, LabelInfo, Msg, Progress, now_unix};
+use crate::settings::{SavedSource, ThemePref};
+use eframe::egui::{self, Context};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Sender, channel};
+use std::time::{Duration, Instant};
+
+const STAGES: [&str; 9] = ["01-home", "02-backup", "03-progress", "04-restore", "05-apps", "06-apps-install", "07-history", "08-settings", "09-home-dark"];
+
+pub struct Demo {
+    dir: PathBuf,
+    stage: usize,
+    frames: u32,
+    pending: Arc<AtomicBool>,
+    keep: Option<Sender<Msg>>,
+}
+
+impl Demo {
+    pub fn from_env() -> Option<Demo> {
+        std::env::var_os("CARRYALL_SCREENSHOTS").map(|d| Demo { dir: PathBuf::from(d), stage: 0, frames: 0, pending: Arc::new(AtomicBool::new(false)), keep: None })
+    }
+}
+
+fn app(name: &str) -> InstalledApp {
+    InstalledApp { name: name.into(), id: name.into(), version: String::new(), source: "registry".into(), manual: true }
+}
+
+impl App {
+    fn demo_stage(&mut self, ctx: &Context, stage: usize) {
+        let home = dirs::home_dir().unwrap_or_default();
+        let now = now_unix();
+        self.result = None;
+        self.running = None;
+        // Pages with more to show get a taller window so nothing important is below the fold.
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(1100.0, match stage { 3 => 1320.0, 4 | 5 => 980.0, _ => 740.0 })));
+        self.settings.theme = if stage == 8 { ThemePref::Dark } else { ThemePref::Light };
+        let rec = |days: u64, files: u64, bytes: u64, enc: bool, verify: Option<bool>, labels: &[&str]| BackupRecord {
+            path: home.join("Backups").join(format!("backup-laptop-{}.tar.zst{}", 20261220 - days, if enc { ".enc" } else { "" })),
+            created_unix: now - days * 86400 - 5400,
+            files,
+            bytes,
+            archive_bytes: bytes * 55 / 100,
+            encrypted: enc,
+            labels: labels.iter().map(|s| s.to_string()).collect(),
+            last_verified_unix: verify.map(|_| now),
+            verify_ok: verify,
+        };
+        let docs = ["Documents", "Pictures", "Music", "Videos", "Desktop", "Downloads"];
+        self.settings.history = vec![
+            rec(0, 4_321, 3_650_000_000, true, Some(true), &docs[..4]),
+            rec(6, 4_198, 3_540_000_000, true, Some(true), &docs[..4]),
+            rec(21, 3_902, 3_210_000_000, false, None, &docs[..3]),
+        ];
+        self.settings.out_dir = Some(home.join("Backups"));
+        self.settings.sources = [("Documents", 1_284u64, 1_240_000_000u64), ("Pictures", 2_410, 1_980_000_000), ("Music", 312, 410_000_000), ("Videos", 41, 20_000_000)]
+            .iter()
+            .map(|(n, _, _)| SavedSource { label: n.to_string(), path: home.join(n), on: true, custom: false })
+            .collect();
+        for (n, f, b) in [("Documents", 1_284u64, 1_240_000_000u64), ("Pictures", 2_410, 1_980_000_000), ("Music", 312, 410_000_000), ("Videos", 41, 20_000_000)] {
+            self.backup.demo_set(home.join(n), f, b);
+        }
+        match stage {
+            0 | 8 => self.go(ctx, Page::Home),
+            1 => {
+                self.backup.set_sample_password("correct-horse-battery");
+                self.go(ctx, Page::Backup);
+            }
+            2 => {
+                self.go(ctx, Page::Backup);
+                let (tx, rx) = channel();
+                if let Some(d) = &mut self.demo {
+                    d.keep = Some(tx);
+                }
+                let progress = Arc::new(Progress::default());
+                progress.set_totals(4_321, 3_650_000_000);
+                progress.bytes_done.store(1_480_000_000, Ordering::Relaxed);
+                progress.files_done.store(1_803, Ordering::Relaxed);
+                progress.set_phase(crate::core::Phase::Archiving);
+                progress.set_item("Pictures/2024/Holiday/IMG_2041.jpg");
+                self.running = Some(Running {
+                    kind: Kind::Backup,
+                    title: "Backing up your files".into(),
+                    rx,
+                    cancel: Arc::new(AtomicBool::new(false)),
+                    progress,
+                    start: Instant::now() - Duration::from_secs(41),
+                    log: vec![],
+                    speed: 36_000_000.0,
+                    last: (Instant::now(), 1_480_000_000),
+                    archive: None,
+                });
+            }
+            3 => {
+                let labels: Vec<LabelInfo> = [("Documents", 1_284u64, 1_240_000_000u64), ("Pictures", 2_410, 1_980_000_000), ("Music", 312, 410_000_000), ("Videos", 41, 20_000_000)]
+                    .iter()
+                    .map(|(n, f, b)| LabelInfo { name: n.to_string(), files: *f, bytes: *b })
+                    .collect();
+                let header = Header { version: 2, created_unix: now - 5400, source_os: if cfg!(windows) { "linux".into() } else { "windows".into() }, hostname: "work-laptop".into(), user: "alex".into(), files: 4_047, bytes: 3_650_000_000, labels, has_apps: true };
+                self.restore.demo_load(PathBuf::from(&home).join("Backups").join("backup-work-laptop-20261220.tar.zst.enc"), header);
+                self.go(ctx, Page::Restore);
+            }
+            4 | 5 => {
+                let names = [
+                    "Mozilla Firefox (x64 en-US)", "Microsoft 365 - en-us", "VLC media player", "Notepad++ (64-bit x64)", "7-Zip 24.08 (x64)", "Discord", "Steam", "Visual Studio Code", "Git", "Python 3.12.4 (64-bit)", "WinRAR 7.01 (64-bit)", "Adobe Photoshop 2024", "Spotify", "OBS Studio",
+                    "Mozilla Thunderbird", "qBittorrent", "Microsoft Edge", "Zoom Workplace", "Slack", "Telegram Desktop", "Blender 4.2", "Docker Desktop",
+                ];
+                let inv = Inventory { os: "windows".into(), distro: "Windows 11".into(), hostname: "DESKTOP-LAPTOP".into(), created_unix: now, apps: names.iter().map(|n| app(n)).collect(), ..Default::default() };
+                // Stage 4: the list on its own (install is optional and closed). Stage 5: the optional install plan, opened.
+                self.apps.demo_load(ctx, inv, "dnf", stage == 5);
+                self.apps.demo_mark_available();
+                self.go(ctx, Page::Apps);
+            }
+            6 => self.go(ctx, Page::History),
+            _ => self.go(ctx, Page::Settings),
+        }
+        self.page_since = -10.0; // skip the fade-in
+    }
+
+    pub(super) fn demo_tick(&mut self, ctx: &Context) {
+        let Some(d) = &mut self.demo else { return };
+        if d.pending.load(Ordering::Relaxed) {
+            ctx.request_repaint();
+            return; // waiting for the screenshot callback
+        }
+        if d.frames == 0 {
+            let st = d.stage;
+            if st >= STAGES.len() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                return;
+            }
+            self.demo_stage(ctx, st);
+        }
+        let Some(d) = &mut self.demo else { return };
+        d.frames += 1;
+        ctx.request_repaint();
+        if d.frames == 45 {
+            let path = d.dir.join(format!("{}.png", STAGES[d.stage]));
+            let pending = d.pending.clone();
+            pending.store(true, Ordering::Relaxed);
+            let c = ctx.clone();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |img| {
+                let [w, h] = img.resolution();
+                let _ = image::save_buffer(&path, img.as_raw(), w as u32, h as u32, image::ExtendedColorType::Rgba8);
+                pending.store(false, Ordering::Relaxed);
+                c.request_repaint();
+            })));
+            d.stage += 1;
+            d.frames = 0;
+        }
+    }
+}
+
+/// Headless-ish end-to-end check of the GUI's job plumbing:
+/// `CARRYALL_SELFTEST=<workdir> carryall` makes an encrypted backup of a
+/// sample folder, verifies it, restores it, compares every byte, then exits 0 (or 1).
+pub struct SelfTest {
+    dir: PathBuf,
+    step: u32,
+    started: Instant,
+}
+
+const SELFTEST_PW: &str = "selftest-password-123";
+
+impl SelfTest {
+    pub fn from_env() -> Option<SelfTest> {
+        std::env::var_os("CARRYALL_SELFTEST").map(|d| SelfTest { dir: PathBuf::from(d), step: 0, started: Instant::now() })
+    }
+}
+
+fn fail(msg: &str) -> ! {
+    eprintln!("SELFTEST FAILED: {msg}");
+    std::process::exit(1)
+}
+
+impl App {
+    pub(super) fn selftest_tick(&mut self, ctx: &Context) {
+        let Some(t) = &mut self.selftest else { return };
+        ctx.request_repaint_after(Duration::from_millis(50));
+        if t.started.elapsed() > Duration::from_secs(600) {
+            fail("timed out");
+        }
+        if self.running.is_some() {
+            return;
+        }
+        let (src, out, restored) = (t.dir.join("src"), t.dir.join("out"), t.dir.join("restored"));
+        match t.step {
+            0 => {
+                let docs = src.join("Docs");
+                std::fs::create_dir_all(docs.join("nested")).unwrap_or_else(|e| fail(&e.to_string()));
+                for i in 0..40u32 {
+                    let data: Vec<u8> = (0..(i * 7919 + 100)).map(|n| (n.wrapping_mul(31) ^ i) as u8).collect();
+                    std::fs::write(docs.join(if i % 2 == 0 { format!("f{i}.bin") } else { format!("nested/f{i}.bin") }), data).unwrap_or_else(|e| fail(&e.to_string()));
+                }
+                self.settings.sources = vec![SavedSource { label: "Docs".into(), path: docs, on: true, custom: true }];
+                self.settings.out_dir = Some(out);
+                self.settings.include_apps = true;
+                self.backup.set_sample_password(SELFTEST_PW);
+                t.step = 1;
+                println!("selftest: starting backup");
+                self.start_backup(ctx);
+            }
+            1 => {
+                match &self.result {
+                    Some(r) if r.ok => println!("selftest: backup ok: {}", r.message),
+                    Some(r) => fail(&format!("backup failed: {}", r.message)),
+                    None => fail("no result after backup"),
+                }
+                let Some(rec) = self.settings.history.first().cloned() else { fail("backup not recorded in history") };
+                if !rec.path.is_file() || !rec.encrypted {
+                    fail("archive missing or not encrypted");
+                }
+                if crate::core::read_apps(&rec.path, Some(SELFTEST_PW)).ok().flatten().is_none() {
+                    fail("app list missing from archive");
+                }
+                t.step = 2;
+                self.start_verify(ctx, rec.path, Some(SELFTEST_PW.into()));
+            }
+            2 => {
+                match &self.result {
+                    Some(r) if r.ok => println!("selftest: verify ok: {}", r.message),
+                    Some(r) => fail(&format!("verify failed: {}", r.message)),
+                    None => fail("no result after verify"),
+                }
+                if self.settings.history[0].verify_ok != Some(true) {
+                    fail("verify result not recorded");
+                }
+                let opts = crate::core::RestoreOptions {
+                    archive: self.settings.history[0].path.clone(),
+                    dest: restored,
+                    standard: false,
+                    password: Some(SELFTEST_PW.into()),
+                    labels: None,
+                    conflict: crate::core::Conflict::Overwrite,
+                    save_app_list: true,
+                };
+                t.step = 3;
+                self.spawn(ctx, Kind::Restore, "Restoring your files", None, move |job| crate::core::restore(&opts, job));
+            }
+            _ => {
+                match &self.result {
+                    Some(r) if r.ok => println!("selftest: restore ok: {}", r.message),
+                    Some(r) => fail(&format!("restore failed: {}", r.message)),
+                    None => fail("no result after restore"),
+                }
+                // The readable list of apps from the old computer is written next to the restored files.
+                let has_list = std::fs::read_dir(&restored)
+                    .map(|d| d.filter_map(|e| e.ok()).any(|e| {
+                        let n = e.file_name().to_string_lossy().into_owned();
+                        n.starts_with("Apps from") && n.ends_with(".md")
+                    }))
+                    .unwrap_or(false);
+                if !has_list {
+                    fail("restore did not write the readable app list");
+                }
+                let (a, b) = (src.join("Docs"), restored.join("Docs"));
+                let mut n = 0;
+                for e in walkdir::WalkDir::new(&a).into_iter().filter_map(|e| e.ok()).filter(|e| e.file_type().is_file()) {
+                    let rel = e.path().strip_prefix(&a).unwrap_or(e.path());
+                    let got = std::fs::read(b.join(rel)).unwrap_or_else(|_| fail(&format!("missing restored file {}", rel.display())));
+                    if got != std::fs::read(e.path()).unwrap_or_default() {
+                        fail(&format!("content differs: {}", rel.display()));
+                    }
+                    n += 1;
+                }
+                if n != 40 {
+                    fail(&format!("expected 40 files, compared {n}"));
+                }
+                println!("SELFTEST OK ({n} files restored byte-for-byte)");
+                std::process::exit(0);
+            }
+        }
+    }
+}

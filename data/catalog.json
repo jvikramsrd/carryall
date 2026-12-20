@@ -1,0 +1,1860 @@
+{
+ "version": 1,
+ "apps": [
+  {
+   "id": "firefox",
+   "name": "Mozilla Firefox",
+   "cat": "Browsers",
+   "match": [
+    "firefox"
+   ],
+   "pkgs": {
+    "winget": "Mozilla.Firefox",
+    "choco": "firefox",
+    "scoop": "extras/firefox",
+    "apt": [
+     "firefox",
+     "firefox-esr"
+    ],
+    "dnf": "firefox",
+    "pacman": "firefox",
+    "zypper": "MozillaFirefox",
+    "apk": "firefox",
+    "xbps": "firefox",
+    "nix": "firefox",
+    "portage": "www-client/firefox",
+    "flatpak": "org.mozilla.firefox",
+    "snap": "firefox",
+    "brew": "cask:firefox"
+   }
+  },
+  {
+   "id": "chrome",
+   "name": "Google Chrome",
+   "cat": "Browsers",
+   "match": [
+    "google chrome"
+   ],
+   "pkgs": {
+    "winget": "Google.Chrome",
+    "choco": "googlechrome",
+    "scoop": "extras/googlechrome",
+    "flatpak": "com.google.Chrome",
+    "brew": "cask:google-chrome"
+   },
+   "alt": [
+    "chromium",
+    "brave",
+    "firefox"
+   ]
+  },
+  {
+   "id": "chromium",
+   "name": "Chromium",
+   "cat": "Browsers",
+   "match": [
+    "chromium"
+   ],
+   "pkgs": {
+    "winget": "Hibbiki.Chromium",
+    "choco": "chromium",
+    "scoop": "extras/chromium",
+    "apt": [
+     "chromium",
+     "chromium-browser"
+    ],
+    "dnf": "chromium",
+    "pacman": "chromium",
+    "zypper": "chromium",
+    "apk": "chromium",
+    "xbps": "chromium",
+    "nix": "chromium",
+    "portage": "www-client/chromium",
+    "flatpak": "org.chromium.Chromium",
+    "snap": "chromium",
+    "brew": "cask:chromium"
+   }
+  },
+  {
+   "id": "brave",
+   "name": "Brave",
+   "cat": "Browsers",
+   "match": [
+    "brave"
+   ],
+   "pkgs": {
+    "winget": "Brave.Brave",
+    "choco": "brave",
+    "scoop": "extras/brave",
+    "nix": "brave",
+    "flatpak": "com.brave.Browser",
+    "snap": "brave",
+    "brew": "cask:brave-browser"
+   }
+  },
+  {
+   "id": "vivaldi",
+   "name": "Vivaldi",
+   "cat": "Browsers",
+   "match": [
+    "vivaldi"
+   ],
+   "pkgs": {
+    "winget": "Vivaldi.Vivaldi",
+    "choco": "vivaldi",
+    "scoop": "extras/vivaldi",
+    "pacman": "vivaldi",
+    "nix": "vivaldi",
+    "flatpak": "com.vivaldi.Vivaldi",
+    "brew": "cask:vivaldi"
+   }
+  },
+  {
+   "id": "edge",
+   "name": "Microsoft Edge",
+   "cat": "Browsers",
+   "match": [
+    "microsoft edge"
+   ],
+   "pkgs": {
+    "winget": "Microsoft.Edge",
+    "choco": "microsoft-edge"
+   },
+   "alt": [
+    "chromium",
+    "brave",
+    "firefox"
+   ]
+  },
+  {
+   "id": "tor-browser",
+   "name": "Tor Browser",
+   "cat": "Browsers",
+   "match": [
+    "tor browser",
+    "torbrowser"
+   ],
+   "pkgs": {
+    "winget": "TorProject.TorBrowser",
+    "choco": "tor-browser",
+    "scoop": "extras/tor-browser",
+    "apt": "torbrowser-launcher",
+    "dnf": "torbrowser-launcher",
+    "pacman": "torbrowser-launcher",
+    "flatpak": "org.torproject.torbrowser-launcher",
+    "brew": "cask:tor-browser"
+   }
+  },
+  {
+   "id": "msoffice",
+   "name": "Microsoft Office / 365",
+   "cat": "Office",
+   "match": [
+    "microsoft 365",
+    "microsoft office",
+    "office 365"
+   ],
+   "pkgs": {
+    "winget": "Microsoft.Office"
+   },
+   "alt": [
+    "onlyoffice",
+    "libreoffice",
+    "wps-office"
+   ],
+   "note": "Word, Excel and PowerPoint files open well in ONLYOFFICE; LibreOffice is the most widely packaged."
+  },
+  {
+   "id": "libreoffice",
+   "name": "LibreOffice",
+   "cat": "Office",
+   "match": [
+    "libreoffice"
+   ],
+   "pkgs": {
+    "winget": "TheDocumentFoundation.LibreOffice",
+    "choco": "libreoffice-fresh",
+    "scoop": "extras/libreoffice",
+    "apt": "libreoffice",
+    "dnf": "libreoffice",
+    "pacman": "libreoffice-fresh",
+    "zypper": "libreoffice",
+    "apk": "libreoffice",
+    "xbps": "libreoffice",
+    "nix": "libreoffice",
+    "portage": "app-office/libreoffice",
+    "flatpak": "org.libreoffice.LibreOffice",
+    "snap": "libreoffice",
+    "brew": "cask:libreoffice"
+   }
+  },
+  {
+   "id": "onlyoffice",
+   "name": "ONLYOFFICE Desktop Editors",
+   "cat": "Office",
+   "match": [
+    "onlyoffice",
+    "only office"
+   ],
+   "pkgs": {
+    "winget": "ONLYOFFICE.DesktopEditors",
+    "choco": "onlyoffice",
+    "scoop": "extras/onlyoffice-desktopeditors",
+    "flatpak": "org.onlyoffice.desktopeditors",
+    "snap": "onlyoffice-desktopeditors",
+    "brew": "cask:onlyoffice"
+   },
+   "alt": [
+    "libreoffice"
+   ]
+  },
+  {
+   "id": "wps-office",
+   "name": "WPS Office",
+   "cat": "Office",
+   "match": [
+    "wps office"
+   ],
+   "pkgs": {
+    "winget": "Kingsoft.WPSOffice",
+    "flatpak": "com.wps.Office",
+    "snap": "wps-office"
+   },
+   "alt": [
+    "onlyoffice",
+    "libreoffice"
+   ]
+  },
+  {
+   "id": "notion",
+   "name": "Notion",
+   "cat": "Notes",
+   "match": [
+    "notion"
+   ],
+   "pkgs": {
+    "winget": "Notion.Notion",
+    "choco": "notion",
+    "scoop": "extras/notion",
+    "brew": "cask:notion"
+   },
+   "alt": [
+    "obsidian",
+    "joplin",
+    "logseq"
+   ]
+  },
+  {
+   "id": "obsidian",
+   "name": "Obsidian",
+   "cat": "Notes",
+   "match": [
+    "obsidian"
+   ],
+   "pkgs": {
+    "winget": "Obsidian.Obsidian",
+    "choco": "obsidian",
+    "scoop": "extras/obsidian",
+    "pacman": "obsidian",
+    "nix": "obsidian",
+    "flatpak": "md.obsidian.Obsidian",
+    "snap": "obsidian --classic",
+    "brew": "cask:obsidian"
+   }
+  },
+  {
+   "id": "joplin",
+   "name": "Joplin",
+   "cat": "Notes",
+   "match": [
+    "joplin"
+   ],
+   "pkgs": {
+    "winget": "Joplin.Joplin",
+    "choco": "joplin",
+    "scoop": "extras/joplin",
+    "nix": "joplin-desktop",
+    "flatpak": "net.cozic.joplin_desktop",
+    "snap": "joplin-desktop",
+    "brew": "cask:joplin"
+   }
+  },
+  {
+   "id": "logseq",
+   "name": "Logseq",
+   "cat": "Notes",
+   "match": [
+    "logseq"
+   ],
+   "pkgs": {
+    "winget": "Logseq.Logseq",
+    "scoop": "extras/logseq",
+    "flatpak": "com.logseq.Logseq",
+    "brew": "cask:logseq"
+   }
+  },
+  {
+   "id": "thunderbird",
+   "name": "Mozilla Thunderbird",
+   "cat": "Email",
+   "match": [
+    "thunderbird"
+   ],
+   "pkgs": {
+    "winget": "Mozilla.Thunderbird",
+    "choco": "thunderbird",
+    "scoop": "extras/thunderbird",
+    "apt": "thunderbird",
+    "dnf": "thunderbird",
+    "pacman": "thunderbird",
+    "zypper": "MozillaThunderbird",
+    "apk": "thunderbird",
+    "xbps": "thunderbird",
+    "nix": "thunderbird",
+    "portage": "mail-client/thunderbird",
+    "flatpak": "org.mozilla.Thunderbird",
+    "snap": "thunderbird",
+    "brew": "cask:thunderbird"
+   }
+  },
+  {
+   "id": "outlook",
+   "name": "Microsoft Outlook",
+   "cat": "Email",
+   "match": [
+    "microsoft outlook"
+   ],
+   "pkgs": {},
+   "alt": [
+    "thunderbird",
+    "evolution"
+   ]
+  },
+  {
+   "id": "evolution",
+   "name": "GNOME Evolution",
+   "cat": "Email",
+   "match": [
+    "evolution"
+   ],
+   "pkgs": {
+    "apt": "evolution",
+    "dnf": "evolution",
+    "pacman": "evolution",
+    "zypper": "evolution",
+    "apk": "evolution",
+    "xbps": "evolution",
+    "nix": "evolution",
+    "portage": "mail-client/evolution",
+    "flatpak": "org.gnome.Evolution"
+   },
+   "alt": [
+    "thunderbird"
+   ]
+  },
+  {
+   "id": "acrobat",
+   "name": "Adobe Acrobat Reader",
+   "cat": "Documents",
+   "match": [
+    "adobe acrobat",
+    "acrobat reader"
+   ],
+   "pkgs": {
+    "winget": "Adobe.Acrobat.Reader.64-bit",
+    "choco": "adobereader"
+   },
+   "alt": [
+    "okular",
+    "evince",
+    "sumatrapdf"
+   ]
+  },
+  {
+   "id": "okular",
+   "name": "Okular",
+   "cat": "Documents",
+   "match": [
+    "okular"
+   ],
+   "pkgs": {
+    "winget": "KDE.Okular",
+    "apt": "okular",
+    "dnf": "okular",
+    "pacman": "okular",
+    "zypper": "okular",
+    "apk": "okular",
+    "xbps": "okular",
+    "nix": "libsForQt5.okular",
+    "portage": "kde-apps/okular",
+    "flatpak": "org.kde.okular"
+   },
+   "alt": [
+    "evince"
+   ]
+  },
+  {
+   "id": "evince",
+   "name": "Evince",
+   "cat": "Documents",
+   "match": [
+    "evince"
+   ],
+   "pkgs": {
+    "apt": "evince",
+    "dnf": "evince",
+    "pacman": "evince",
+    "zypper": "evince",
+    "apk": "evince",
+    "xbps": "evince",
+    "nix": "evince",
+    "portage": "app-text/evince",
+    "flatpak": "org.gnome.Evince"
+   },
+   "alt": [
+    "okular"
+   ]
+  },
+  {
+   "id": "sumatrapdf",
+   "name": "SumatraPDF",
+   "cat": "Documents",
+   "match": [
+    "sumatrapdf",
+    "sumatra pdf"
+   ],
+   "pkgs": {
+    "winget": "SumatraPDF.SumatraPDF",
+    "choco": "sumatrapdf",
+    "scoop": "extras/sumatrapdf"
+   },
+   "alt": [
+    "okular",
+    "evince"
+   ]
+  },
+  {
+   "id": "calibre",
+   "name": "calibre",
+   "cat": "Documents",
+   "match": [
+    "calibre"
+   ],
+   "pkgs": {
+    "winget": "calibre.calibre",
+    "choco": "calibre",
+    "scoop": "extras/calibre",
+    "apt": "calibre",
+    "dnf": "calibre",
+    "pacman": "calibre",
+    "zypper": "calibre",
+    "apk": "calibre",
+    "xbps": "calibre",
+    "nix": "calibre",
+    "portage": "app-text/calibre",
+    "flatpak": "com.calibre_ebook.calibre",
+    "brew": "cask:calibre"
+   }
+  },
+  {
+   "id": "zotero",
+   "name": "Zotero",
+   "cat": "Documents",
+   "match": [
+    "zotero"
+   ],
+   "pkgs": {
+    "winget": "DigitalScholar.Zotero",
+    "choco": "zotero",
+    "scoop": "extras/zotero",
+    "flatpak": "org.zotero.Zotero",
+    "brew": "cask:zotero"
+   }
+  },
+  {
+   "id": "photoshop",
+   "name": "Adobe Photoshop",
+   "cat": "Graphics",
+   "match": [
+    "adobe photoshop"
+   ],
+   "pkgs": {},
+   "alt": [
+    "gimp",
+    "krita"
+   ],
+   "note": "Photoshop has no Linux version. GIMP handles most photo editing, Krita is better for painting."
+  },
+  {
+   "id": "gimp",
+   "name": "GIMP",
+   "cat": "Graphics",
+   "match": [
+    "gimp"
+   ],
+   "pkgs": {
+    "winget": "GIMP.GIMP.3",
+    "choco": "gimp",
+    "scoop": "extras/gimp",
+    "apt": "gimp",
+    "dnf": "gimp",
+    "pacman": "gimp",
+    "zypper": "gimp",
+    "apk": "gimp",
+    "xbps": "gimp",
+    "nix": "gimp",
+    "portage": "media-gfx/gimp",
+    "flatpak": "org.gimp.GIMP",
+    "snap": "gimp",
+    "brew": "cask:gimp"
+   }
+  },
+  {
+   "id": "krita",
+   "name": "Krita",
+   "cat": "Graphics",
+   "match": [
+    "krita"
+   ],
+   "pkgs": {
+    "winget": "KDE.Krita",
+    "choco": "krita",
+    "scoop": "extras/krita",
+    "apt": "krita",
+    "dnf": "krita",
+    "pacman": "krita",
+    "zypper": "krita",
+    "apk": "krita",
+    "xbps": "krita",
+    "nix": "krita",
+    "portage": "media-gfx/krita",
+    "flatpak": "org.kde.krita",
+    "snap": "krita",
+    "brew": "cask:krita"
+   }
+  },
+  {
+   "id": "inkscape",
+   "name": "Inkscape",
+   "cat": "Graphics",
+   "match": [
+    "inkscape"
+   ],
+   "pkgs": {
+    "winget": "Inkscape.Inkscape",
+    "choco": "inkscape",
+    "scoop": "extras/inkscape",
+    "apt": "inkscape",
+    "dnf": "inkscape",
+    "pacman": "inkscape",
+    "zypper": "inkscape",
+    "apk": "inkscape",
+    "xbps": "inkscape",
+    "nix": "inkscape",
+    "portage": "media-gfx/inkscape",
+    "flatpak": "org.inkscape.Inkscape",
+    "snap": "inkscape",
+    "brew": "cask:inkscape"
+   }
+  },
+  {
+   "id": "illustrator",
+   "name": "Adobe Illustrator",
+   "cat": "Graphics",
+   "match": [
+    "adobe illustrator"
+   ],
+   "pkgs": {},
+   "alt": [
+    "inkscape"
+   ]
+  },
+  {
+   "id": "blender",
+   "name": "Blender",
+   "cat": "Graphics",
+   "match": [
+    "blender"
+   ],
+   "pkgs": {
+    "winget": "BlenderFoundation.Blender",
+    "choco": "blender",
+    "scoop": "extras/blender",
+    "apt": "blender",
+    "dnf": "blender",
+    "pacman": "blender",
+    "zypper": "blender",
+    "apk": "blender",
+    "xbps": "blender",
+    "nix": "blender",
+    "portage": "media-gfx/blender",
+    "flatpak": "org.blender.Blender",
+    "snap": "blender --classic",
+    "brew": "cask:blender"
+   }
+  },
+  {
+   "id": "paint-net",
+   "name": "Paint.NET",
+   "cat": "Graphics",
+   "match": [
+    "paint.net",
+    "paint net"
+   ],
+   "pkgs": {
+    "winget": "dotPDN.PaintDotNet",
+    "choco": "paint.net"
+   },
+   "alt": [
+    "gimp",
+    "krita",
+    "pinta"
+   ]
+  },
+  {
+   "id": "pinta",
+   "name": "Pinta",
+   "cat": "Graphics",
+   "match": [
+    "pinta"
+   ],
+   "pkgs": {
+    "apt": "pinta",
+    "dnf": "pinta",
+    "pacman": "pinta",
+    "zypper": "pinta",
+    "apk": "pinta",
+    "xbps": "pinta",
+    "nix": "pinta",
+    "flatpak": "com.github.PintaProject.Pinta",
+    "snap": "pinta"
+   },
+   "alt": [
+    "gimp"
+   ]
+  },
+  {
+   "id": "darktable",
+   "name": "darktable",
+   "cat": "Graphics",
+   "match": [
+    "darktable"
+   ],
+   "pkgs": {
+    "winget": "darktable.darktable",
+    "choco": "darktable",
+    "scoop": "extras/darktable",
+    "apt": "darktable",
+    "dnf": "darktable",
+    "pacman": "darktable",
+    "zypper": "darktable",
+    "apk": "darktable",
+    "xbps": "darktable",
+    "nix": "darktable",
+    "portage": "media-gfx/darktable",
+    "flatpak": "org.darktable.Darktable",
+    "snap": "darktable",
+    "brew": "cask:darktable"
+   }
+  },
+  {
+   "id": "lightroom",
+   "name": "Adobe Lightroom",
+   "cat": "Graphics",
+   "match": [
+    "adobe lightroom",
+    "lightroom"
+   ],
+   "pkgs": {},
+   "alt": [
+    "darktable",
+    "rawtherapee"
+   ]
+  },
+  {
+   "id": "rawtherapee",
+   "name": "RawTherapee",
+   "cat": "Graphics",
+   "match": [
+    "rawtherapee"
+   ],
+   "pkgs": {
+    "choco": "rawtherapee",
+    "apt": "rawtherapee",
+    "dnf": "rawtherapee",
+    "pacman": "rawtherapee",
+    "zypper": "rawtherapee",
+    "apk": "rawtherapee",
+    "xbps": "rawtherapee",
+    "nix": "rawtherapee",
+    "portage": "media-gfx/rawtherapee",
+    "flatpak": "com.rawtherapee.RawTherapee",
+    "brew": "cask:rawtherapee"
+   }
+  },
+  {
+   "id": "vlc",
+   "name": "VLC media player",
+   "cat": "Media",
+   "match": [
+    "vlc"
+   ],
+   "pkgs": {
+    "winget": "VideoLAN.VLC",
+    "choco": "vlc",
+    "scoop": "extras/vlc",
+    "apt": "vlc",
+    "dnf": "vlc",
+    "pacman": "vlc",
+    "zypper": "vlc",
+    "apk": "vlc",
+    "xbps": "vlc",
+    "nix": "vlc",
+    "portage": "media-video/vlc",
+    "flatpak": "org.videolan.VLC",
+    "snap": "vlc",
+    "brew": "cask:vlc"
+   }
+  },
+  {
+   "id": "mpv",
+   "name": "mpv",
+   "cat": "Media",
+   "match": [
+    "mpv"
+   ],
+   "pkgs": {
+    "choco": "mpv",
+    "scoop": "extras/mpv",
+    "apt": "mpv",
+    "dnf": "mpv",
+    "pacman": "mpv",
+    "zypper": "mpv",
+    "apk": "mpv",
+    "xbps": "mpv",
+    "nix": "mpv",
+    "portage": "media-video/mpv",
+    "flatpak": "io.mpv.Mpv",
+    "brew": "mpv"
+   },
+   "alt": [
+    "vlc"
+   ]
+  },
+  {
+   "id": "spotify",
+   "name": "Spotify",
+   "cat": "Media",
+   "match": [
+    "spotify"
+   ],
+   "pkgs": {
+    "winget": "Spotify.Spotify",
+    "choco": "spotify",
+    "scoop": "extras/spotify",
+    "flatpak": "com.spotify.Client",
+    "snap": "spotify",
+    "brew": "cask:spotify"
+   }
+  },
+  {
+   "id": "obs-studio",
+   "name": "OBS Studio",
+   "cat": "Media",
+   "match": [
+    "obs studio",
+    "obs-studio"
+   ],
+   "pkgs": {
+    "winget": "OBSProject.OBSStudio",
+    "choco": "obs-studio",
+    "scoop": "extras/obs-studio",
+    "apt": "obs-studio",
+    "dnf": "obs-studio",
+    "pacman": "obs-studio",
+    "zypper": "obs-studio",
+    "apk": "obs-studio",
+    "xbps": "obs-studio",
+    "nix": "obs-studio",
+    "portage": "media-video/obs-studio",
+    "flatpak": "com.obsproject.Studio",
+    "snap": "obs-studio",
+    "brew": "cask:obs"
+   }
+  },
+  {
+   "id": "audacity",
+   "name": "Audacity",
+   "cat": "Media",
+   "match": [
+    "audacity"
+   ],
+   "pkgs": {
+    "winget": "Audacity.Audacity",
+    "choco": "audacity",
+    "scoop": "extras/audacity",
+    "apt": "audacity",
+    "dnf": "audacity",
+    "pacman": "audacity",
+    "zypper": "audacity",
+    "apk": "audacity",
+    "xbps": "audacity",
+    "nix": "audacity",
+    "portage": "media-sound/audacity",
+    "flatpak": "org.audacityteam.Audacity",
+    "snap": "audacity",
+    "brew": "cask:audacity"
+   }
+  },
+  {
+   "id": "handbrake",
+   "name": "HandBrake",
+   "cat": "Media",
+   "match": [
+    "handbrake"
+   ],
+   "pkgs": {
+    "winget": "HandBrake.HandBrake",
+    "choco": "handbrake",
+    "scoop": "extras/handbrake",
+    "apt": "handbrake",
+    "dnf": "handbrake",
+    "pacman": "handbrake",
+    "zypper": "handbrake",
+    "xbps": "HandBrake",
+    "nix": "handbrake",
+    "portage": "media-video/handbrake",
+    "flatpak": "fr.handbrake.ghb",
+    "brew": "cask:handbrake-app"
+   }
+  },
+  {
+   "id": "kdenlive",
+   "name": "Kdenlive",
+   "cat": "Media",
+   "match": [
+    "kdenlive"
+   ],
+   "pkgs": {
+    "winget": "KDE.Kdenlive",
+    "choco": "kdenlive",
+    "scoop": "extras/kdenlive",
+    "apt": "kdenlive",
+    "dnf": "kdenlive",
+    "pacman": "kdenlive",
+    "zypper": "kdenlive",
+    "apk": "kdenlive",
+    "xbps": "kdenlive",
+    "nix": "kdenlive",
+    "portage": "kde-apps/kdenlive",
+    "flatpak": "org.kde.kdenlive",
+    "snap": "kdenlive",
+    "brew": "cask:kdenlive"
+   }
+  },
+  {
+   "id": "shotcut",
+   "name": "Shotcut",
+   "cat": "Media",
+   "match": [
+    "shotcut"
+   ],
+   "pkgs": {
+    "winget": "Meltytech.Shotcut",
+    "choco": "shotcut",
+    "scoop": "extras/shotcut",
+    "apt": "shotcut",
+    "dnf": "shotcut",
+    "pacman": "shotcut",
+    "zypper": "shotcut",
+    "nix": "shotcut",
+    "flatpak": "org.shotcut.Shotcut",
+    "snap": "shotcut --classic",
+    "brew": "cask:shotcut"
+   }
+  },
+  {
+   "id": "premiere",
+   "name": "Adobe Premiere Pro",
+   "cat": "Media",
+   "match": [
+    "adobe premiere",
+    "premiere pro"
+   ],
+   "pkgs": {},
+   "alt": [
+    "kdenlive",
+    "shotcut"
+   ]
+  },
+  {
+   "id": "discord",
+   "name": "Discord",
+   "cat": "Chat",
+   "match": [
+    "discord"
+   ],
+   "pkgs": {
+    "winget": "Discord.Discord",
+    "choco": "discord",
+    "scoop": "extras/discord",
+    "nix": "discord",
+    "flatpak": "com.discordapp.Discord",
+    "snap": "discord",
+    "brew": "cask:discord"
+   }
+  },
+  {
+   "id": "slack",
+   "name": "Slack",
+   "cat": "Chat",
+   "match": [
+    "slack"
+   ],
+   "pkgs": {
+    "winget": "SlackTechnologies.Slack",
+    "choco": "slack",
+    "scoop": "extras/slack",
+    "flatpak": "com.slack.Slack",
+    "snap": "slack",
+    "brew": "cask:slack"
+   }
+  },
+  {
+   "id": "zoom",
+   "name": "Zoom",
+   "cat": "Chat",
+   "match": [
+    "zoom workplace",
+    "zoom meetings",
+    "zoom"
+   ],
+   "pkgs": {
+    "winget": "Zoom.Zoom",
+    "choco": "zoom",
+    "scoop": "extras/zoom",
+    "flatpak": "us.zoom.Zoom",
+    "snap": "zoom-client",
+    "brew": "cask:zoom"
+   }
+  },
+  {
+   "id": "teams",
+   "name": "Microsoft Teams",
+   "cat": "Chat",
+   "match": [
+    "microsoft teams"
+   ],
+   "pkgs": {
+    "winget": "Microsoft.Teams",
+    "choco": "microsoft-teams",
+    "flatpak": "com.github.IsmaelMartinez.teams_for_linux",
+    "snap": "teams-for-linux"
+   },
+   "note": "On Linux this is the community client Teams for Linux; the web app at teams.microsoft.com also works."
+  },
+  {
+   "id": "telegram",
+   "name": "Telegram Desktop",
+   "cat": "Chat",
+   "match": [
+    "telegram"
+   ],
+   "pkgs": {
+    "winget": "Telegram.TelegramDesktop",
+    "choco": "telegram",
+    "scoop": "extras/telegram",
+    "apt": "telegram-desktop",
+    "dnf": "telegram-desktop",
+    "pacman": "telegram-desktop",
+    "zypper": "telegram-desktop",
+    "apk": "telegram-desktop",
+    "xbps": "telegram-desktop",
+    "nix": "telegram-desktop",
+    "portage": "net-im/telegram-desktop",
+    "flatpak": "org.telegram.desktop",
+    "snap": "telegram-desktop",
+    "brew": "cask:telegram"
+   }
+  },
+  {
+   "id": "signal",
+   "name": "Signal",
+   "cat": "Chat",
+   "match": [
+    "signal"
+   ],
+   "pkgs": {
+    "winget": "OpenWhisperSystems.Signal",
+    "choco": "signal",
+    "scoop": "extras/signal",
+    "nix": "signal-desktop",
+    "flatpak": "org.signal.Signal",
+    "snap": "signal-desktop",
+    "brew": "cask:signal"
+   }
+  },
+  {
+   "id": "whatsapp",
+   "name": "WhatsApp",
+   "cat": "Chat",
+   "match": [
+    "whatsapp"
+   ],
+   "pkgs": {
+    "brew": "cask:whatsapp"
+   },
+   "alt": [
+    "telegram",
+    "signal"
+   ],
+   "note": "WhatsApp has no native Linux app. Use web.whatsapp.com in your browser, or Telegram/Signal for desktop."
+  },
+  {
+   "id": "vscode",
+   "name": "Visual Studio Code",
+   "cat": "Development",
+   "match": [
+    "visual studio code",
+    "vs code"
+   ],
+   "pkgs": {
+    "winget": "Microsoft.VisualStudioCode",
+    "choco": "vscode",
+    "scoop": "extras/vscode",
+    "pacman": "code",
+    "nix": "vscode",
+    "flatpak": "com.visualstudio.code",
+    "snap": "code --classic",
+    "brew": "cask:visual-studio-code"
+   },
+   "alt": [
+    "vscodium"
+   ]
+  },
+  {
+   "id": "vscodium",
+   "name": "VSCodium",
+   "cat": "Development",
+   "match": [
+    "vscodium"
+   ],
+   "pkgs": {
+    "winget": "VSCodium.VSCodium",
+    "choco": "vscodium",
+    "scoop": "extras/vscodium",
+    "nix": "vscodium",
+    "flatpak": "com.vscodium.codium",
+    "snap": "codium --classic",
+    "brew": "cask:vscodium"
+   }
+  },
+  {
+   "id": "git",
+   "name": "Git",
+   "cat": "Development",
+   "match": [
+    "=git"
+   ],
+   "pkgs": {
+    "winget": "Git.Git",
+    "choco": "git",
+    "scoop": "git",
+    "apt": "git",
+    "dnf": "git",
+    "pacman": "git",
+    "zypper": "git",
+    "apk": "git",
+    "xbps": "git",
+    "nix": "git",
+    "portage": "dev-vcs/git",
+    "brew": "git"
+   }
+  },
+  {
+   "id": "github-desktop",
+   "name": "GitHub Desktop",
+   "cat": "Development",
+   "match": [
+    "github desktop"
+   ],
+   "pkgs": {
+    "winget": "GitHub.GitHubDesktop",
+    "choco": "github-desktop",
+    "scoop": "extras/github",
+    "brew": "cask:github"
+   },
+   "alt": [
+    "gitg"
+   ]
+  },
+  {
+   "id": "gitg",
+   "name": "gitg",
+   "cat": "Development",
+   "match": [
+    "gitg"
+   ],
+   "pkgs": {
+    "apt": "gitg",
+    "dnf": "gitg",
+    "pacman": "gitg",
+    "zypper": "gitg",
+    "apk": "gitg",
+    "xbps": "gitg",
+    "nix": "gitg",
+    "flatpak": "org.gnome.gitg"
+   }
+  },
+  {
+   "id": "python",
+   "name": "Python 3",
+   "cat": "Development",
+   "match": [
+    "=python",
+    "=python 3"
+   ],
+   "pkgs": {
+    "winget": "Python.Python.3.13",
+    "choco": "python",
+    "scoop": "python",
+    "apt": "python3",
+    "dnf": "python3",
+    "pacman": "python",
+    "zypper": "python3",
+    "apk": "python3",
+    "xbps": "python3",
+    "nix": "python3",
+    "portage": "dev-lang/python",
+    "brew": "python@3.13"
+   }
+  },
+  {
+   "id": "nodejs",
+   "name": "Node.js",
+   "cat": "Development",
+   "match": [
+    "node.js",
+    "nodejs"
+   ],
+   "pkgs": {
+    "winget": "OpenJS.NodeJS.LTS",
+    "choco": "nodejs-lts",
+    "scoop": "nodejs-lts",
+    "apt": "nodejs",
+    "dnf": "nodejs",
+    "pacman": "nodejs",
+    "zypper": [
+     "nodejs-default",
+     "nodejs22",
+     "nodejs20"
+    ],
+    "apk": "nodejs",
+    "xbps": "nodejs",
+    "nix": "nodejs",
+    "portage": "net-libs/nodejs",
+    "brew": "node"
+   }
+  },
+  {
+   "id": "docker-desktop",
+   "name": "Docker Desktop",
+   "cat": "Development",
+   "match": [
+    "docker desktop"
+   ],
+   "pkgs": {
+    "winget": "Docker.DockerDesktop",
+    "choco": "docker-desktop",
+    "brew": "cask:docker-desktop"
+   },
+   "alt": [
+    "docker-engine",
+    "podman"
+   ],
+   "note": "On Linux the Docker Engine (command line) is usually what you want."
+  },
+  {
+   "id": "docker-engine",
+   "name": "Docker Engine",
+   "cat": "Development",
+   "match": [
+    "=docker"
+   ],
+   "pkgs": {
+    "apt": [
+     "docker.io",
+     "docker-ce"
+    ],
+    "dnf": [
+     "moby-engine",
+     "docker-ce"
+    ],
+    "pacman": "docker",
+    "zypper": "docker",
+    "apk": "docker",
+    "xbps": "docker",
+    "nix": "docker",
+    "portage": "app-containers/docker"
+   },
+   "alt": [
+    "podman"
+   ]
+  },
+  {
+   "id": "podman",
+   "name": "Podman",
+   "cat": "Development",
+   "match": [
+    "podman"
+   ],
+   "pkgs": {
+    "winget": "RedHat.Podman",
+    "choco": "podman-cli",
+    "apt": "podman",
+    "dnf": "podman",
+    "pacman": "podman",
+    "zypper": "podman",
+    "apk": "podman",
+    "xbps": "podman",
+    "nix": "podman",
+    "portage": "app-containers/podman",
+    "brew": "podman"
+   }
+  },
+  {
+   "id": "neovim",
+   "name": "Neovim",
+   "cat": "Development",
+   "match": [
+    "neovim",
+    "nvim"
+   ],
+   "pkgs": {
+    "winget": "Neovim.Neovim",
+    "choco": "neovim",
+    "scoop": "neovim",
+    "apt": "neovim",
+    "dnf": "neovim",
+    "pacman": "neovim",
+    "zypper": "neovim",
+    "apk": "neovim",
+    "xbps": "neovim",
+    "nix": "neovim",
+    "portage": "app-editors/neovim",
+    "snap": "nvim --classic",
+    "brew": "neovim"
+   }
+  },
+  {
+   "id": "vim",
+   "name": "Vim",
+   "cat": "Development",
+   "match": [
+    "=vim"
+   ],
+   "pkgs": {
+    "winget": "vim.vim",
+    "choco": "vim",
+    "scoop": "vim",
+    "apt": "vim",
+    "dnf": "vim-enhanced",
+    "pacman": "vim",
+    "zypper": "vim",
+    "apk": "vim",
+    "xbps": "vim",
+    "nix": "vim",
+    "portage": "app-editors/vim",
+    "brew": "vim"
+   }
+  },
+  {
+   "id": "curl",
+   "name": "curl",
+   "cat": "Development",
+   "match": [
+    "=curl"
+   ],
+   "pkgs": {
+    "winget": "cURL.cURL",
+    "choco": "curl",
+    "scoop": "curl",
+    "apt": "curl",
+    "dnf": "curl",
+    "pacman": "curl",
+    "zypper": "curl",
+    "apk": "curl",
+    "xbps": "curl",
+    "nix": "curl",
+    "portage": "net-misc/curl",
+    "brew": "curl"
+   }
+  },
+  {
+   "id": "wget",
+   "name": "GNU Wget",
+   "cat": "Development",
+   "match": [
+    "=wget"
+   ],
+   "pkgs": {
+    "choco": "wget",
+    "scoop": "wget",
+    "apt": "wget",
+    "dnf": "wget",
+    "pacman": "wget",
+    "zypper": "wget",
+    "apk": "wget",
+    "xbps": "wget",
+    "nix": "wget",
+    "portage": "net-misc/wget",
+    "brew": "wget"
+   }
+  },
+  {
+   "id": "jq",
+   "name": "jq",
+   "cat": "Development",
+   "match": [
+    "=jq"
+   ],
+   "pkgs": {
+    "winget": "jqlang.jq",
+    "choco": "jq",
+    "scoop": "jq",
+    "apt": "jq",
+    "dnf": "jq",
+    "pacman": "jq",
+    "zypper": "jq",
+    "apk": "jq",
+    "xbps": "jq",
+    "nix": "jq",
+    "portage": "app-misc/jq",
+    "brew": "jq"
+   }
+  },
+  {
+   "id": "putty",
+   "name": "PuTTY",
+   "cat": "Development",
+   "match": [
+    "putty"
+   ],
+   "pkgs": {
+    "winget": "PuTTY.PuTTY",
+    "choco": "putty",
+    "scoop": "extras/putty",
+    "apt": "putty",
+    "dnf": "putty",
+    "pacman": "putty",
+    "zypper": "putty",
+    "nix": "putty",
+    "portage": "net-misc/putty",
+    "brew": "putty"
+   }
+  },
+  {
+   "id": "filezilla",
+   "name": "FileZilla",
+   "cat": "Development",
+   "match": [
+    "filezilla"
+   ],
+   "pkgs": {
+    "choco": "filezilla",
+    "scoop": "extras/filezilla",
+    "apt": "filezilla",
+    "dnf": "filezilla",
+    "pacman": "filezilla",
+    "zypper": "filezilla",
+    "apk": "filezilla",
+    "xbps": "filezilla",
+    "nix": "filezilla",
+    "portage": "net-ftp/filezilla",
+    "flatpak": "org.filezillaproject.Filezilla"
+   }
+  },
+  {
+   "id": "wireshark",
+   "name": "Wireshark",
+   "cat": "Development",
+   "match": [
+    "wireshark"
+   ],
+   "pkgs": {
+    "winget": "WiresharkFoundation.Wireshark",
+    "choco": "wireshark",
+    "scoop": "extras/wireshark",
+    "apt": "wireshark",
+    "dnf": "wireshark",
+    "pacman": "wireshark-qt",
+    "zypper": "wireshark",
+    "apk": "wireshark",
+    "xbps": "wireshark",
+    "nix": "wireshark",
+    "portage": "net-analyzer/wireshark",
+    "flatpak": "org.wireshark.Wireshark",
+    "brew": "cask:wireshark-app"
+   }
+  },
+  {
+   "id": "postman",
+   "name": "Postman",
+   "cat": "Development",
+   "match": [
+    "postman"
+   ],
+   "pkgs": {
+    "winget": "Postman.Postman",
+    "choco": "postman",
+    "scoop": "extras/postman",
+    "flatpak": "com.getpostman.Postman",
+    "snap": "postman",
+    "brew": "cask:postman"
+   }
+  },
+  {
+   "id": "dbeaver",
+   "name": "DBeaver",
+   "cat": "Development",
+   "match": [
+    "dbeaver"
+   ],
+   "pkgs": {
+    "winget": "DBeaver.DBeaver.Community",
+    "choco": "dbeaver",
+    "scoop": "extras/dbeaver",
+    "pacman": "dbeaver",
+    "nix": "dbeaver-bin",
+    "flatpak": "io.dbeaver.DBeaverCommunity",
+    "snap": "dbeaver-ce",
+    "brew": "cask:dbeaver-community"
+   }
+  },
+  {
+   "id": "notepadpp",
+   "name": "Notepad++",
+   "cat": "Development",
+   "match": [
+    "notepad++"
+   ],
+   "pkgs": {
+    "winget": "Notepad++.Notepad++",
+    "choco": "notepadplusplus",
+    "scoop": "extras/notepadplusplus"
+   },
+   "alt": [
+    "kate",
+    "vscodium"
+   ]
+  },
+  {
+   "id": "kate",
+   "name": "Kate",
+   "cat": "Development",
+   "match": [
+    "=kate"
+   ],
+   "pkgs": {
+    "winget": "KDE.Kate",
+    "apt": "kate",
+    "dnf": "kate",
+    "pacman": "kate",
+    "zypper": "kate",
+    "apk": "kate",
+    "xbps": "kate",
+    "nix": "kate",
+    "portage": "kde-apps/kate",
+    "flatpak": "org.kde.kate"
+   }
+  },
+  {
+   "id": "7zip",
+   "name": "7-Zip",
+   "cat": "Utilities",
+   "match": [
+    "7-zip",
+    "7zip"
+   ],
+   "pkgs": {
+    "winget": "7zip.7zip",
+    "choco": "7zip",
+    "scoop": "7zip",
+    "apt": [
+     "7zip",
+     "p7zip-full"
+    ],
+    "dnf": [
+     "7zip",
+     "p7zip"
+    ],
+    "pacman": [
+     "7zip",
+     "p7zip"
+    ],
+    "zypper": [
+     "7zip",
+     "p7zip-full"
+    ],
+    "apk": [
+     "7zip",
+     "p7zip"
+    ],
+    "xbps": [
+     "7zip",
+     "p7zip"
+    ],
+    "nix": "_7zz",
+    "brew": "sevenzip"
+   }
+  },
+  {
+   "id": "winrar",
+   "name": "WinRAR",
+   "cat": "Utilities",
+   "match": [
+    "winrar"
+   ],
+   "pkgs": {
+    "winget": "RARLab.WinRAR",
+    "choco": "winrar"
+   },
+   "alt": [
+    "7zip"
+   ]
+  },
+  {
+   "id": "qbittorrent",
+   "name": "qBittorrent",
+   "cat": "Utilities",
+   "match": [
+    "qbittorrent"
+   ],
+   "pkgs": {
+    "winget": "qBittorrent.qBittorrent",
+    "choco": "qbittorrent",
+    "scoop": "extras/qbittorrent",
+    "apt": "qbittorrent",
+    "dnf": "qbittorrent",
+    "pacman": "qbittorrent",
+    "zypper": "qbittorrent",
+    "apk": "qbittorrent",
+    "xbps": "qbittorrent",
+    "nix": "qbittorrent",
+    "portage": "net-p2p/qbittorrent",
+    "flatpak": "org.qbittorrent.qBittorrent",
+    "brew": "cask:qbittorrent"
+   }
+  },
+  {
+   "id": "keepassxc",
+   "name": "KeePassXC",
+   "cat": "Security",
+   "match": [
+    "keepassxc"
+   ],
+   "pkgs": {
+    "winget": "KeePassXCTeam.KeePassXC",
+    "choco": "keepassxc",
+    "scoop": "extras/keepassxc",
+    "apt": "keepassxc",
+    "dnf": "keepassxc",
+    "pacman": "keepassxc",
+    "zypper": "keepassxc",
+    "apk": "keepassxc",
+    "xbps": "keepassxc",
+    "nix": "keepassxc",
+    "portage": "app-admin/keepassxc",
+    "flatpak": "org.keepassxc.KeePassXC",
+    "snap": "keepassxc",
+    "brew": "cask:keepassxc"
+   }
+  },
+  {
+   "id": "bitwarden",
+   "name": "Bitwarden",
+   "cat": "Security",
+   "match": [
+    "bitwarden"
+   ],
+   "pkgs": {
+    "winget": "Bitwarden.Bitwarden",
+    "choco": "bitwarden",
+    "scoop": "extras/bitwarden",
+    "nix": "bitwarden-desktop",
+    "flatpak": "com.bitwarden.desktop",
+    "snap": "bitwarden",
+    "brew": "cask:bitwarden"
+   }
+  },
+  {
+   "id": "syncthing",
+   "name": "Syncthing",
+   "cat": "Utilities",
+   "match": [
+    "syncthing"
+   ],
+   "pkgs": {
+    "winget": "Syncthing.Syncthing",
+    "choco": "syncthing",
+    "scoop": "syncthing",
+    "apt": "syncthing",
+    "dnf": "syncthing",
+    "pacman": "syncthing",
+    "zypper": "syncthing",
+    "apk": "syncthing",
+    "xbps": "syncthing",
+    "nix": "syncthing",
+    "portage": "net-p2p/syncthing",
+    "brew": "syncthing"
+   }
+  },
+  {
+   "id": "anydesk",
+   "name": "AnyDesk",
+   "cat": "Utilities",
+   "match": [
+    "anydesk"
+   ],
+   "pkgs": {
+    "winget": "AnyDesk.AnyDesk",
+    "choco": "anydesk",
+    "scoop": "extras/anydesk",
+    "flatpak": "com.anydesk.Anydesk",
+    "brew": "cask:anydesk"
+   }
+  },
+  {
+   "id": "teamviewer",
+   "name": "TeamViewer",
+   "cat": "Utilities",
+   "match": [
+    "teamviewer"
+   ],
+   "pkgs": {
+    "winget": "TeamViewer.TeamViewer",
+    "choco": "teamviewer",
+    "brew": "cask:teamviewer"
+   }
+  },
+  {
+   "id": "virtualbox",
+   "name": "VirtualBox",
+   "cat": "Utilities",
+   "match": [
+    "virtualbox"
+   ],
+   "pkgs": {
+    "winget": "Oracle.VirtualBox",
+    "choco": "virtualbox",
+    "apt": "virtualbox",
+    "dnf": "VirtualBox",
+    "pacman": "virtualbox",
+    "zypper": "virtualbox",
+    "xbps": "virtualbox",
+    "nix": "virtualbox",
+    "portage": "app-emulation/virtualbox",
+    "brew": "cask:virtualbox"
+   },
+   "alt": [
+    "gnome-boxes"
+   ]
+  },
+  {
+   "id": "bleachbit",
+   "name": "BleachBit",
+   "cat": "Utilities",
+   "match": [
+    "bleachbit"
+   ],
+   "pkgs": {
+    "winget": "BleachBit.BleachBit",
+    "choco": "bleachbit",
+    "scoop": "extras/bleachbit",
+    "apt": "bleachbit",
+    "dnf": "bleachbit",
+    "pacman": "bleachbit",
+    "zypper": "bleachbit",
+    "apk": "bleachbit",
+    "xbps": "bleachbit",
+    "nix": "bleachbit",
+    "portage": "www-misc/bleachbit",
+    "flatpak": "org.bleachbit.BleachBit"
+   }
+  },
+  {
+   "id": "ccleaner",
+   "name": "CCleaner",
+   "cat": "Utilities",
+   "match": [
+    "ccleaner"
+   ],
+   "pkgs": {
+    "winget": "Piriform.CCleaner",
+    "choco": "ccleaner"
+   },
+   "alt": [
+    "bleachbit"
+   ]
+  },
+  {
+   "id": "flameshot",
+   "name": "Flameshot",
+   "cat": "Utilities",
+   "match": [
+    "flameshot"
+   ],
+   "pkgs": {
+    "winget": "Flameshot.Flameshot",
+    "choco": "flameshot",
+    "scoop": "extras/flameshot",
+    "apt": "flameshot",
+    "dnf": "flameshot",
+    "pacman": "flameshot",
+    "zypper": "flameshot",
+    "apk": "flameshot",
+    "xbps": "flameshot",
+    "nix": "flameshot",
+    "portage": "media-gfx/flameshot",
+    "flatpak": "org.flameshot.Flameshot",
+    "brew": "cask:flameshot"
+   }
+  },
+  {
+   "id": "sharex",
+   "name": "ShareX",
+   "cat": "Utilities",
+   "match": [
+    "sharex"
+   ],
+   "pkgs": {
+    "winget": "ShareX.ShareX",
+    "choco": "sharex",
+    "scoop": "extras/sharex"
+   },
+   "alt": [
+    "flameshot"
+   ]
+  },
+  {
+   "id": "steam",
+   "name": "Steam",
+   "cat": "Games",
+   "match": [
+    "steam"
+   ],
+   "pkgs": {
+    "winget": "Valve.Steam",
+    "choco": "steam",
+    "dnf": "steam",
+    "pacman": "steam",
+    "zypper": "steam",
+    "xbps": "steam",
+    "nix": "steam",
+    "portage": "games-util/steam-launcher",
+    "flatpak": "com.valvesoftware.Steam",
+    "snap": "steam",
+    "brew": "cask:steam"
+   }
+  },
+  {
+   "id": "heroic",
+   "name": "Heroic Games Launcher",
+   "cat": "Games",
+   "match": [
+    "heroic games launcher"
+   ],
+   "pkgs": {
+    "winget": "HeroicGamesLauncher.HeroicGamesLauncher",
+    "choco": "heroic-games-launcher",
+    "flatpak": "com.heroicgameslauncher.hgl",
+    "brew": "cask:heroic"
+   }
+  },
+  {
+   "id": "epic-games",
+   "name": "Epic Games Launcher",
+   "cat": "Games",
+   "match": [
+    "epic games launcher"
+   ],
+   "pkgs": {
+    "winget": "EpicGames.EpicGamesLauncher",
+    "choco": "epicgameslauncher"
+   },
+   "alt": [
+    "heroic",
+    "steam"
+   ]
+  },
+  {
+   "id": "lutris",
+   "name": "Lutris",
+   "cat": "Games",
+   "match": [
+    "lutris"
+   ],
+   "pkgs": {
+    "apt": "lutris",
+    "dnf": "lutris",
+    "pacman": "lutris",
+    "zypper": "lutris",
+    "xbps": "lutris",
+    "nix": "lutris",
+    "portage": "games-util/lutris",
+    "flatpak": "net.lutris.Lutris"
+   },
+   "alt": [
+    "steam"
+   ]
+  },
+  {
+   "id": "prism-launcher",
+   "name": "Prism Launcher",
+   "cat": "Games",
+   "match": [
+    "prism launcher"
+   ],
+   "pkgs": {
+    "winget": "PrismLauncher.PrismLauncher",
+    "nix": "prismlauncher",
+    "flatpak": "org.prismlauncher.PrismLauncher",
+    "brew": "cask:prismlauncher"
+   }
+  },
+  {
+   "id": "minecraft-launcher",
+   "name": "Minecraft Launcher",
+   "cat": "Games",
+   "match": [
+    "minecraft launcher"
+   ],
+   "pkgs": {
+    "winget": "Mojang.MinecraftLauncher",
+    "choco": "minecraft-launcher"
+   },
+   "alt": [
+    "prism-launcher"
+   ]
+  },
+  {
+   "id": "gnome-boxes",
+   "name": "GNOME Boxes",
+   "cat": "Utilities",
+   "match": [
+    "=gnome boxes",
+    "=boxes"
+   ],
+   "pkgs": {
+    "apt": "gnome-boxes",
+    "dnf": "gnome-boxes",
+    "pacman": "gnome-boxes",
+    "zypper": "gnome-boxes",
+    "apk": "gnome-boxes",
+    "xbps": "gnome-boxes",
+    "nix": "gnome-boxes",
+    "flatpak": "org.gnome.Boxes"
+   }
+  }
+ ]
+}

@@ -1,0 +1,42 @@
+[package]
+name = "carryall"
+version = "0.1.0"
+edition = "2024"
+description = "Carry your files and your app list between Windows and Linux: backup, restore, optional encryption, and optional help reinstalling apps"
+license = "MIT"
+readme = "README.md"
+
+[features]
+default = ["gui"]
+# Without the GUI the binary is a headless CLI (used for Linux package-manager tests).
+gui = ["dep:eframe", "dep:rfd", "dep:image", "dep:chrono"]
+
+[dependencies]
+aead-stream = { version = "0.6.0", features = ["alloc"] }
+anyhow = "1.0.105"
+argon2 = "0.6.0"
+chacha20poly1305 = "0.11.0"
+chrono = { version = "0.4.46", default-features = false, features = ["clock", "std"], optional = true }
+clap = { version = "4.6.10", features = ["derive"] }
+dirs = "7.0.0"
+eframe = { version = "0.38.1", optional = true }
+getrandom = "0.4.4"
+hex = "0.4.3"
+hostname = "0.4.2"
+image = { version = "0.25.10", default-features = false, features = ["png"], optional = true }
+rfd = { version = "0.18.0", optional = true }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+tar = "0.4.47"
+walkdir = "3.1.1"
+zstd = { version = "0.14.5", features = ["zstdmt"] }
+
+[profile.release]
+lto = true
+strip = true
+opt-level = 3
+codegen-units = 1
+
+[target."cfg(windows)".dependencies]
+winreg = "0.56.0"

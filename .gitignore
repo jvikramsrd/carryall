@@ -1,0 +1,5 @@
+/target
+*.exe
+*.tar.zst
+*.tar.zst.enc
+/dist
