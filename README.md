@@ -2,6 +2,8 @@
 
 *Carry your files and your apps from Windows to Linux, or back.*
 
+Carryall is free and open source. If it saved you time, you can [support it on Ko-fi](https://ko-fi.com/jvikramsrd).
+
 Back up your files **and the list of apps you use** into one archive, then restore on **Windows or Linux**.
 The list of apps comes back as a readable file, so you always know what was on the old computer.
 
