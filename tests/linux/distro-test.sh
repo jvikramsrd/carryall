@@ -89,9 +89,9 @@ need_tools
 # desktop-file-utils (needed by Firefox, Kate and others) pulls in, so zypper refuses those installs.
 # A normal openSUSE system has gawk, so give the test machine one. Left as it was, Carryall reports
 # the conflict itself: it lists those apps as failed and prints zypper's own message.
-if [ "$MGR" = zypper ] && rpm -q busybox-gawk >/dev/null 2>&1; then
-  note "replacing the image's busybox-gawk with gawk (the two conflict, and Firefox and Kate need gawk)"
-  zypper -n -q install --force-resolution gawk >/dev/null 2>&1 || bad "could not replace busybox-gawk with gawk"
+if [ "$MGR" = zypper ] && ! command -v gawk >/dev/null 2>&1; then
+  note "installing gawk: this image's awk is busybox-gawk, which conflicts with the gawk Firefox and Kate need"
+  zypper -n -q install --force-resolution gawk >/dev/null 2>&1 || bad "could not install gawk"
 fi
 
 # ---------------------------------------------------------------- 1. detection
