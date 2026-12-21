@@ -79,6 +79,9 @@ impl App {
             .iter()
             .map(|(n, _, _)| SavedSource { label: n.to_string(), path: home.join(n), on: true, custom: false, excludes: Vec::new() })
             .collect();
+        for (label, dir) in [("Keys - SSH", ".ssh"), ("Keys - Claude", ".claude")] {
+            self.settings.sources.push(SavedSource { label: label.into(), path: home.join(dir), on: false, custom: false, excludes: Vec::new() });
+        }
         for (n, f, b) in [("Documents", 1_284u64, 1_240_000_000u64), ("Pictures", 2_410, 1_980_000_000), ("Music", 312, 410_000_000), ("Videos", 41, 20_000_000)] {
             self.backup.demo_set(home.join(n), f, b);
         }

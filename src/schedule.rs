@@ -558,6 +558,9 @@ pub fn make_spec(n: &NewSchedule) -> Result<Spec> {
     if n.dirs.is_empty() {
         bail!("Choose at least one folder to back up.");
     }
+    if n.password_file.is_none() && n.dirs.iter().any(|d| crate::secrets::label_of(d).is_some()) {
+        bail!("Keys and app data are only backed up encrypted: choose a password file, or leave them out.");
+    }
     let mut args: Vec<String> = Vec::new();
     if let Some(f) = &n.password_file {
         crate::auto::read_password_file(f)?; // fail now, not at 2 a.m.

@@ -49,6 +49,43 @@ impl State {
 }
 
 impl App {
+    /// The summary and the button, pinned under the page so they are always in reach.
+    pub(super) fn restore_bar(&mut self, ui: &mut Ui, ctx: &Context) {
+        let p = theme::pal(ui);
+        let Some(h) = self.restore.pick.header.clone() else { return };
+        let mut start: Option<RestoreOptions> = None;
+        let selected: Vec<String> = self.restore.labels_on.iter().filter(|l| l.1).map(|l| l.0.clone()).collect();
+        let (n, files, bytes) = h.labels.iter().filter(|l| selected.contains(&l.name)).fold((0, 0u64, 0u64), |a, l| (a.0 + 1, a.1 + l.files, a.2 + l.bytes));
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                ui.label(RichText::new(format!("{n} folder{} selected", if n == 1 { "" } else { "s" })).font(theme::font_sb(14.0)).color(p.text));
+                ui.label(RichText::new(if n == 0 { "Tick at least one folder.".to_string() } else { format!("{} · {}", core::count_files(files), core::human(bytes)) }).size(12.5).color(if n == 0 { p.warn } else { p.muted }));
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if widgets::button_i(ui, "Restore", Btn::Primary, n > 0 && !self.restore.pick.chain_blocking(), Some(Icon::Restore)).clicked() {
+                    let all = selected.len() == h.labels.len();
+                    let opts = RestoreOptions {
+                        archive: self.restore.pick.path.clone().unwrap_or_default(),
+                        dest: self.restore.dest.clone(),
+                        standard: self.restore.standard,
+                        password: self.restore.pick.password(),
+                        labels: (!all).then_some(selected.clone()),
+                        conflict: self.restore.conflict,
+                        save_app_list: h.has_apps && self.restore.app_list,
+                        bases: self.restore.pick.bases.clone(),
+                    };
+                    self.settings.conflict = opts.conflict;
+                    let _ = self.settings.save();
+                    start = Some(opts);
+                }
+            });
+        });
+        if let Some(opts) = start.take() {
+            self.spawn(ctx, Kind::Restore, "Restoring your files", None, move |job| core::restore(&opts, job));
+        }
+    }
+
     pub(super) fn restore_ui(&mut self, ui: &mut Ui, ctx: &Context) {
         let p = theme::pal(ui);
         widgets::page_header(ui, "Restore", "Bring your files back from a Carryall file made on Windows or Linux.");
@@ -88,7 +125,7 @@ impl App {
             widgets::segmented(ui, &mut self.restore.standard, &[(true, "This computer's own folders"), (false, "One folder I choose")]);
             ui.add_space(2.0);
             let text = if self.restore.standard {
-                "Documents, Pictures, Music, Videos, Desktop and Downloads go into your own folders. Anything else goes to the folder below."
+                "Documents, Pictures, Music, Videos, Desktop and Downloads go into your own folders, and keys and app data go back where their programs look for them. Anything else goes to the folder below."
             } else {
                 "Everything is placed in the folder below, one subfolder per backed-up folder."
             };
@@ -129,7 +166,6 @@ impl App {
         }
 
         let mut open_apps: Option<bool> = None;
-        let mut start: Option<RestoreOptions> = None;
         if h.has_apps {
             widgets::banner(ui, Tone::Ok, Icon::Archive, "This backup includes the list of apps from the old computer", "You can keep it as a readable file. Installing those apps here is optional, and Carryall never does it by itself.", |ui| {
                 ui.add_space(4.0);
@@ -147,37 +183,6 @@ impl App {
             });
         }
 
-        let selected: Vec<String> = self.restore.labels_on.iter().filter(|l| l.1).map(|l| l.0.clone()).collect();
-        let (n, files, bytes) = h.labels.iter().filter(|l| selected.contains(&l.name)).fold((0, 0u64, 0u64), |a, l| (a.0 + 1, a.1 + l.files, a.2 + l.bytes));
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 1.0;
-                ui.label(RichText::new(format!("{n} folder{} selected", if n == 1 { "" } else { "s" })).font(theme::font_sb(14.0)).color(p.text));
-                ui.label(RichText::new(if n == 0 { "Tick at least one folder.".to_string() } else { format!("{} · {}", core::count_files(files), core::human(bytes)) }).size(12.5).color(if n == 0 { p.warn } else { p.muted }));
-            });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if widgets::button_i(ui, "Restore", Btn::Primary, n > 0 && !self.restore.pick.chain_blocking(), Some(Icon::Restore)).clicked() {
-                    let all = selected.len() == h.labels.len();
-                    let opts = RestoreOptions {
-                        archive: self.restore.pick.path.clone().unwrap_or_default(),
-                        dest: self.restore.dest.clone(),
-                        standard: self.restore.standard,
-                        password: self.restore.pick.password(),
-                        labels: (!all).then_some(selected.clone()),
-                        conflict: self.restore.conflict,
-                        save_app_list: h.has_apps && self.restore.app_list,
-                        bases: self.restore.pick.bases.clone(),
-                    };
-                    self.settings.conflict = opts.conflict;
-                    let _ = self.settings.save();
-                    start = Some(opts);
-                }
-            });
-        });
-        if let Some(opts) = start.take() {
-            self.spawn(ctx, Kind::Restore, "Restoring your files", None, move |job| core::restore(&opts, job));
-        }
         if let Some(plan) = open_apps {
             if let Some(path) = self.restore.pick.path.clone() {
                 let pw = self.restore.pick.pw.clone();

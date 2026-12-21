@@ -13,6 +13,7 @@ mod device;
 mod notify;
 mod plan;
 mod schedule;
+mod secrets;
 mod settings;
 mod shell;
 #[cfg(feature = "gui")]

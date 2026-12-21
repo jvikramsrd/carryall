@@ -71,6 +71,32 @@ pub fn card_title(ui: &mut Ui, title: &str, hint: Option<&str>) {
     ui.add_space(6.0);
 }
 
+/// A card for optional things: one line saying what is inside until it is opened.
+pub fn fold(ui: &mut Ui, title: &str, summary: &str, open: &mut bool, add: impl FnOnce(&mut Ui)) {
+    card(ui, |ui| {
+        let p = theme::pal(ui);
+        ui.horizontal(|ui| {
+            let text_w = (ui.available_width() - 90.0).max(120.0);
+            ui.vertical(|ui| {
+                ui.set_max_width(text_w);
+                ui.spacing_mut().item_spacing.y = 1.0;
+                ui.label(RichText::new(title).font(theme::font_sb(15.0)).color(p.text));
+                ui.label(RichText::new(summary).size(12.5).color(p.muted));
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if button(ui, if *open { "Hide" } else { "Show" }, Btn::Secondary, true).clicked() {
+                    *open = !*open;
+                }
+            });
+        });
+        if *open {
+            ui.add_space(8.0);
+            divider(ui);
+            add(ui);
+        }
+    });
+}
+
 pub fn page_header(ui: &mut Ui, title: &str, subtitle: &str) {
     let p = theme::pal(ui);
     ui.label(RichText::new(title).font(theme::font_sb(26.0)).color(p.text));

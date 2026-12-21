@@ -220,7 +220,7 @@ fn run_inner(o: &AutoOptions, password: Option<String>, job: &Job) -> Result<Rep
     }
     // A folder that is not there (an unplugged drive) must not turn into an "empty" backup that looks like it worked.
     for d in &o.dirs {
-        if !d.is_dir() {
+        if !d.exists() {
             bail!("The folder {} was not found (is its drive connected?). Nothing was backed up.", d.display());
         }
     }
@@ -245,7 +245,7 @@ fn run_inner(o: &AutoOptions, password: Option<String>, job: &Job) -> Result<Rep
     let sources = o
         .dirs
         .iter()
-        .map(|p| Source { label: p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Folder".into()), path: p.clone(), excludes: Vec::new() })
+        .map(|p| Source { label: crate::secrets::exact_label(p).map(String::from).or_else(|| p.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_else(|| "Folder".into()), path: p.clone(), excludes: Vec::new() })
         .collect();
     // The backups themselves are often saved inside a folder that is being backed up: never back them up again
     // (nor the lock and the log, which are being written while the backup runs).

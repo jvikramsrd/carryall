@@ -34,6 +34,14 @@ pub struct State {
     ex_key: String,
     /// Settings folders of known apps that exist on this computer (looked up once).
     app_settings: Option<Vec<crate::catalog::SettingsFolder>>,
+    /// Which of the optional cards are open.
+    open_keys: bool,
+    open_apps: bool,
+    open_more: bool,
+}
+
+fn is_secret(s: &SavedSource) -> bool {
+    crate::secrets::is_label(&s.label) || crate::secrets::label_of(&s.path).is_some()
 }
 
 impl State {
@@ -52,6 +60,9 @@ impl State {
             epoch: 0,
             ex_key: s.excludes.join("\n"),
             app_settings: None,
+            open_keys: false,
+            open_apps: false,
+            open_more: false,
         }
     }
 
@@ -134,41 +145,13 @@ impl App {
         let p = theme::pal(ui);
         widgets::page_header(ui, "Back up", "Choose what to protect. It all goes into one file you can open on Windows or Linux.");
 
-        // ---- folders
+        // ---- folders, then keys and app data
         let mut remove: Option<usize> = None;
         let mut go_settings = false;
         widgets::card(ui, |ui| {
-            widgets::card_title(ui, "Folders", Some("Tick the folders to include."));
-            let n = self.settings.sources.len();
-            for (i, s) in self.settings.sources.iter_mut().enumerate() {
-                ui.horizontal(|ui| {
-                    widgets::checkbox(ui, &mut s.on);
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        ui.label(RichText::new(&s.label).font(theme::font_sb(14.0)).color(if s.on { p.text } else { p.muted }));
-                        ui.label(RichText::new(util::truncate_start(&util::short_path(&s.path), 52)).size(12.0).color(p.faint));
-                    });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if s.custom && widgets::icon_button(ui, Icon::Trash, "Remove this folder from the list").clicked() {
-                            remove = Some(i);
-                        }
-                        if s.on {
-                            match self.backup.est.get(&s.path) {
-                                Some((f, b)) => {
-                                    ui.label(RichText::new(format!("{} · {}", core::count_files(*f), core::human(*b))).size(12.5).color(p.muted));
-                                }
-                                None => {
-                                    ui.label(RichText::new("Counting…").size(12.5).color(p.faint));
-                                    widgets::spinner(ui);
-                                }
-                            }
-                        }
-                    });
-                });
-                if i + 1 < n {
-                    widgets::divider(ui);
-                }
-            }
+            widgets::card_title(ui, "Folders", None);
+            let rows: Vec<usize> = (0..self.settings.sources.len()).filter(|&i| !is_secret(&self.settings.sources[i])).collect();
+            self.source_rows(ui, &rows, &mut remove);
             ui.add_space(4.0);
             if widgets::button_i(ui, "Add a folder…", Btn::Secondary, true, Some(Icon::Plus)).clicked() {
                 if let Some(f) = rfd::FileDialog::new().pick_folder() {
@@ -177,6 +160,19 @@ impl App {
                 }
             }
         });
+        let keys: Vec<usize> = (0..self.settings.sources.len()).filter(|&i| is_secret(&self.settings.sources[i])).collect();
+        if !keys.is_empty() {
+            let on: Vec<&str> = keys.iter().map(|&i| &self.settings.sources[i]).filter(|s| s.on).map(|s| s.label.trim_start_matches("Keys - ")).collect();
+            let summary = if on.is_empty() { "SSH, GPG, Claude and other logins. None ticked; they are only saved encrypted.".to_string() } else { format!("Ticked: {}. Saved encrypted only.", on.join(", ")) };
+            let before = on.len();
+            let mut open = self.backup.open_keys;
+            widgets::fold(ui, "Keys and app data", &summary, &mut open, |ui| self.source_rows(ui, &keys, &mut remove));
+            self.backup.open_keys = open;
+            // ticking a key switches the password on, so it is asked for right away
+            if keys.iter().filter(|&&i| self.settings.sources[i].on).count() > before {
+                self.backup.encrypt = true;
+            }
+        }
         if let Some(i) = remove {
             self.settings.sources.remove(i);
             self.save();
@@ -186,8 +182,10 @@ impl App {
         let found = self.backup.app_settings.get_or_insert_with(crate::catalog::settings_folders).clone();
         if !found.is_empty() {
             let mut add: Option<usize> = None;
-            widgets::card(ui, |ui| {
-                widgets::card_title(ui, "Settings of your apps", Some("Optional. These apps keep their settings in folders Carryall knows. Add the ones you want: they are saved in the backup, and you copy back what you need by hand. Settings can hold saved logins or tokens, so encrypt the backup."));
+            let mut open = self.backup.open_apps;
+            let summary = format!("{} app{} found. Add their settings folders if you want them too.", found.len(), if found.len() == 1 { "" } else { "s" });
+            widgets::fold(ui, "Settings of your apps", &summary, &mut open, |ui| {
+                ui.label(RichText::new("You copy back what you need by hand. Settings can hold saved logins, so encrypt the backup.").size(12.5).color(p.muted));
                 for (i, f) in found.iter().enumerate() {
                     if i > 0 {
                         widgets::divider(ui);
@@ -209,6 +207,7 @@ impl App {
                     });
                 }
             });
+            self.backup.open_apps = open;
             if let Some(i) = add {
                 let f = &found[i];
                 self.settings.sources.push(SavedSource { label: f.label.clone(), path: f.path.clone(), on: true, custom: true, excludes: f.skip.clone() });
@@ -235,7 +234,6 @@ impl App {
 
         // ---- protection & options
         widgets::card(ui, |ui| {
-            widgets::card_title(ui, "Options", None);
             if widgets::switch_row(ui, "Encrypt with a password", "Recommended if the file will leave this computer. There is no way to recover a forgotten password.", &mut self.backup.encrypt) {
                 self.settings.encrypt_default = self.backup.encrypt;
                 let _ = self.settings.save();
@@ -267,8 +265,10 @@ impl App {
                     }
                 });
             }
-            ui.add_space(6.0);
-            widgets::divider(ui);
+        });
+        let mut open = self.backup.open_more;
+        let summary = format!("App list {}, {}, {} patterns skipped.", if self.settings.include_apps { "included" } else { "left out" }, if self.settings.incremental { "only changes saved" } else { "full backup each time" }, self.settings.excludes.len());
+        widgets::fold(ui, "More options", &summary, &mut open, |ui| {
             ui.add_space(6.0);
             if widgets::switch_row(ui, "Include the list of installed apps", "A record of your apps travels with the backup, so you can always see what you had. Installing any of them again is optional. Only names and versions are stored.", &mut self.settings.include_apps) {
                 let _ = self.settings.save();
@@ -302,11 +302,50 @@ impl App {
                 }
             });
         });
+        self.backup.open_more = open;
 
         if go_settings {
             self.go(ctx, super::Page::Settings);
         }
+    }
 
+    fn source_rows(&mut self, ui: &mut Ui, rows: &[usize], remove: &mut Option<usize>) {
+        let p = theme::pal(ui);
+        for (n, &i) in rows.iter().enumerate() {
+            let s = &mut self.settings.sources[i];
+            ui.horizontal(|ui| {
+                widgets::checkbox(ui, &mut s.on);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.label(RichText::new(s.label.trim_start_matches("Keys - ")).font(theme::font_sb(14.0)).color(if s.on { p.text } else { p.muted }));
+                    ui.label(RichText::new(util::truncate_start(&util::short_path(&s.path), 52)).size(12.0).color(p.faint));
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if s.custom && widgets::icon_button(ui, Icon::Trash, "Remove this folder from the list").clicked() {
+                        *remove = Some(i);
+                    }
+                    if s.on {
+                        match self.backup.est.get(&s.path) {
+                            Some((f, b)) => {
+                                ui.label(RichText::new(format!("{} · {}", core::count_files(*f), core::human(*b))).size(12.5).color(p.muted));
+                            }
+                            None => {
+                                ui.label(RichText::new("Counting…").size(12.5).color(p.faint));
+                                widgets::spinner(ui);
+                            }
+                        }
+                    }
+                });
+            });
+            if n + 1 < rows.len() {
+                widgets::divider(ui);
+            }
+        }
+    }
+
+    /// The summary and the button, pinned under the page so they are always in reach.
+    pub(super) fn backup_bar(&mut self, ui: &mut Ui, ctx: &Context) {
+        let p = theme::pal(ui);
         // ---- go
         let chosen_n = self.settings.sources.iter().filter(|s| s.on).count();
         let (files, bytes) = self.settings.sources.iter().filter(|s| s.on).filter_map(|s| self.backup.est.get(&s.path)).fold((0u64, 0u64), |a, e| (a.0 + e.0, a.1 + e.1));
@@ -317,11 +356,12 @@ impl App {
             Some("Choose where to save the backup.")
         } else if !self.backup.password_ok() {
             Some("Enter a password of at least 8 characters, twice.")
+        } else if !self.backup.encrypt && self.settings.sources.iter().any(|s| s.on && (crate::secrets::is_label(&s.label) || crate::secrets::label_of(&s.path).is_some())) {
+            Some("Keys and app data are only saved encrypted. Switch on the password, or untick them.")
         } else {
             None
         };
         let mut go_backup = false;
-        ui.add_space(4.0);
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;

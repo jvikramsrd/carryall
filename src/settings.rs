@@ -108,7 +108,13 @@ impl Settings {
                 self.sources.push(SavedSource { label: std.label, path: std.path, on: true, custom: false, excludes: Vec::new() });
             }
         }
-        self.sources.retain(|s| s.custom || s.path.is_dir());
+        // keys and app data are offered but never ticked for you
+        for (label, path) in crate::secrets::found() {
+            if !self.sources.iter().any(|s| !s.custom && s.label == label) {
+                self.sources.push(SavedSource { label: label.to_string(), path, on: false, custom: false, excludes: Vec::new() });
+            }
+        }
+        self.sources.retain(|s| s.custom || s.path.exists());
     }
 
     /// Atomic write: temp file then rename.
