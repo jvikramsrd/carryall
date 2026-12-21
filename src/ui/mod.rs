@@ -402,7 +402,7 @@ impl App {
             if !compact {
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    ui.label(RichText::new("Carryall").font(theme::font_sb(16.0)).color(p.text));
+                    ui.label(RichText::new("Carryall").font(theme::font_h(18.0)).color(p.text));
                     ui.label(RichText::new("Windows ⇄ Linux").size(11.5).color(p.muted));
                 });
             }
@@ -623,7 +623,7 @@ impl App {
                 icons::paint(ui.painter(), egui::Rect::from_center_size(r.center(), vec2(22.0, 22.0)), icon, p.accent_text_on_soft(), p.accent_soft);
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    ui.label(RichText::new(&run.title).font(theme::font_sb(17.0)).color(p.text));
+                    ui.label(RichText::new(&run.title).font(theme::font_h(18.0)).color(p.text));
                     ui.label(RichText::new(if cancelled { "Cancelling…" } else { phase }).color(p.muted));
                 });
             });
@@ -674,7 +674,7 @@ impl App {
         let m = egui::Modal::new(Id::unique("shortcuts")).show(ctx, |ui| {
             Frame::new().inner_margin(Margin::same(10)).show(ui, |ui| {
             ui.set_width(400.0);
-            ui.label(RichText::new("Keyboard shortcuts").font(theme::font_sb(18.0)).color(p.text));
+            ui.label(RichText::new("Keyboard shortcuts").font(theme::font_h(19.0)).color(p.text));
             ui.add_space(6.0);
             for (k, d) in rows {
                 ui.horizontal(|ui| {
@@ -708,7 +708,7 @@ impl App {
         let box_r = egui::Rect::from_center_size(screen.center(), vec2(420.0, 190.0));
         painter.rect(box_r, CornerRadius::same(18), p.card.gamma_multiply(t), Stroke::new(2.0, p.accent.gamma_multiply(t)), egui::StrokeKind::Inside);
         icons::paint(&painter, egui::Rect::from_center_size(pos2(box_r.center().x, box_r.top() + 62.0), vec2(40.0, 40.0)), Icon::Archive, p.accent.gamma_multiply(t), p.card);
-        painter.text(pos2(box_r.center().x, box_r.top() + 112.0), Align2::CENTER_CENTER, "Drop to open", theme::font_sb(20.0), p.text.gamma_multiply(t));
+        painter.text(pos2(box_r.center().x, box_r.top() + 112.0), Align2::CENTER_CENTER, "Drop to open", theme::font_h(21.0), p.text.gamma_multiply(t));
         painter.text(pos2(box_r.center().x, box_r.top() + 142.0), Align2::CENTER_CENTER, "A backup, an app list or a folder", theme::font(13.5), p.muted.gamma_multiply(t));
     }
 

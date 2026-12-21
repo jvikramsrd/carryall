@@ -77,7 +77,7 @@ impl App {
         if !hist.is_empty() {
             widgets::card(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Recent backups").font(theme::font_sb(15.0)).color(p.text));
+                    ui.label(RichText::new("Recent backups").font(theme::font_h(17.0)).color(p.text));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if widgets::button(ui, "See all", Btn::Ghost, true).clicked() {
                             go = Some(Page::History);

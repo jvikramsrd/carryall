@@ -562,7 +562,7 @@ impl App {
         // ---- optional: install somewhere else
         widgets::card(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Install them on another system?").font(theme::font_sb(15.0)).color(p.text));
+                ui.label(RichText::new("Install them on another system?").font(theme::font_h(17.0)).color(p.text));
                 widgets::badge(ui, "Optional", Tone::Neutral);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if widgets::button(ui, if self.apps.plan_open { "Hide" } else { "Plan an install" }, if self.apps.plan_open { Btn::Ghost } else { Btn::Secondary }, true).clicked() {
@@ -665,7 +665,7 @@ impl App {
         if unk > 0 && filter.is_empty() {
             widgets::card(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("Not recognised ({unk})")).font(theme::font_sb(15.0)).color(p.text));
+                    ui.label(RichText::new(format!("Not recognised ({unk})")).font(theme::font_h(17.0)).color(p.text));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if widgets::button(ui, if self.apps.show_unknown { "Hide" } else { "Show" }, Btn::Ghost, true).clicked() {
                             self.apps.show_unknown = !self.apps.show_unknown;
