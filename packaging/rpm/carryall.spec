@@ -4,7 +4,7 @@
 %global _build_id_links none
 
 Name:           carryall
-Version:        %{?pkgversion}%{!?pkgversion:0.1.1}
+Version:        %{?pkgversion}%{!?pkgversion:0.1.2}
 Release:        1%{?dist}
 Summary:        Carry your files and app list between Windows and Linux
 License:        MIT
@@ -56,6 +56,10 @@ install -Dm644 %{_sourcedir}/LICENSE %{buildroot}%{_licensedir}/%{name}/LICENSE
 %license %{_licensedir}/%{name}/LICENSE
 
 %changelog
+* Sun Dec 20 2026 Jyothi Vikrama Simha Reddy Dirisinapu <169219183+jvikramsrd@users.noreply.github.com> - 0.1.2-1
+- Windows scheduled backups run on battery and catch up missed runs; failed automatic runs are logged and announced
+- Post-restore checklist for this computer ("carryall checklist"); Ubuntu's Firefox, Chromium and Thunderbird
+  snap wrappers fall back to Flatpak or Snap
 * Sun Dec 20 2026 Jyothi Vikrama Simha Reddy Dirisinapu <169219183+jvikramsrd@users.noreply.github.com> - 0.1.1-1
 - Fixes a path traversal in restore, adds incremental and scheduled backups, settings folders and same-name guesses
 * Sun Dec 20 2026 Jyothi Vikrama Simha Reddy Dirisinapu <169219183+jvikramsrd@users.noreply.github.com> - 0.1.0-1

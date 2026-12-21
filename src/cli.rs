@@ -421,12 +421,12 @@ pub fn run(cli: Cli) -> Result<()> {
             let enc = core::is_encrypted(&archive);
             let h = core::read_header(&archive, pw.as_deref())?;
             println!("Created on {} ({}) by {}", h.hostname, h.source_os, h.user);
-            println!("{} files, {}{}{}", core::fmt_int(h.files), core::human(h.bytes), if enc { ", encrypted" } else { "" }, if h.has_apps { ", includes app list" } else { "" });
+            println!("{}, {}{}{}", core::count_files(h.files), core::human(h.bytes), if enc { ", encrypted" } else { "" }, if h.has_apps { ", includes app list" } else { "" });
             for l in &h.labels {
-                println!("  {:<16} {:>9} files  {:>10}", l.name, core::fmt_int(l.files), core::human(l.bytes));
+                println!("  {:<16} {:>16}  {:>10}", l.name, core::count_files(l.files), core::human(l.bytes));
             }
             if !h.parents.is_empty() {
-                println!("Incremental: {} files ({}) are stored here; the rest is in {} earlier backup(s):", core::fmt_int(h.stored_files), core::human(h.stored_bytes), h.parents.len());
+                println!("Incremental: {} ({}) stored here; the rest is in {} earlier backup(s):", core::count_files(h.stored_files), core::human(h.stored_bytes), h.parents.len());
                 for s in core::find_parents(&archive, &h.parents, &[], pw.as_deref())? {
                     println!("  {:<44} {}", s.parent.name, if s.found.is_some() { "found next to this backup" } else { "NOT FOUND next to this backup" });
                 }

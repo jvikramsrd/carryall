@@ -155,7 +155,7 @@ impl App {
                         if s.on {
                             match self.backup.est.get(&s.path) {
                                 Some((f, b)) => {
-                                    ui.label(RichText::new(format!("{} files · {}", core::fmt_int(*f), core::human(*b))).size(12.5).color(p.muted));
+                                    ui.label(RichText::new(format!("{} · {}", core::count_files(*f), core::human(*b))).size(12.5).color(p.muted));
                                 }
                                 None => {
                                     ui.label(RichText::new("Counting…").size(12.5).color(p.faint));
@@ -329,7 +329,7 @@ impl App {
                 match problem {
                     Some(m) => ui.label(RichText::new(m).size(12.5).color(p.warn)),
                     None if counting => ui.label(RichText::new(format!("{} so far…", core::human(bytes))).size(12.5).color(p.muted)),
-                    None => ui.label(RichText::new(format!("{} files · {} before compression", core::fmt_int(files), core::human(bytes))).size(12.5).color(p.muted)),
+                    None => ui.label(RichText::new(format!("{} · {} before compression", core::count_files(files), core::human(bytes))).size(12.5).color(p.muted)),
                 };
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

@@ -211,6 +211,9 @@ fn xml_text(s: &str) -> String {
 /// a backup: do not start on battery power, stop when the computer switches to battery, and do not run a start that
 /// was missed. On a laptop that means no backups while unplugged. So the task is written out in full, with those
 /// three switched off. `start_date` is the day the schedule begins, as `YYYY-MM-DD`.
+///
+/// A run may take up to 30 days (`ExecutionTimeLimit`). A very large backup to a slow drive can take many hours, and
+/// Task Scheduler stops a task at its limit, which would cut the archive off in the middle.
 pub fn task_xml(s: &Spec, start_date: &str) -> Result<String> {
     if !valid_name(&s.name) {
         bail!("The schedule name may only contain letters, digits, '-' and '_'.");
@@ -266,7 +269,7 @@ pub fn task_xml(s: &Spec, start_date: &str) -> Result<String> {
     <Hidden>false</Hidden>
     <RunOnlyIfIdle>false</RunOnlyIfIdle>
     <WakeToRun>false</WakeToRun>
-    <ExecutionTimeLimit>PT24H</ExecutionTimeLimit>
+    <ExecutionTimeLimit>PT720H</ExecutionTimeLimit>
     <Priority>7</Priority>
   </Settings>
   <Actions Context="Author">
@@ -674,6 +677,8 @@ mod tests {
         assert!(x.contains("<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>"));
         assert!(x.contains("<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>"));
         assert!(x.contains("<StartWhenAvailable>true</StartWhenAvailable>"));
+        // a huge backup can run for many hours; Task Scheduler would stop it at a shorter limit
+        assert!(x.contains("<ExecutionTimeLimit>PT720H</ExecutionTimeLimit>"));
         assert!(x.contains("<LogonType>InteractiveToken</LogonType>") && x.contains("<RunLevel>LeastPrivilege</RunLevel>"));
         assert!(x.contains("<Command>\"C:\\Program Files\\Carryall\\carryall.exe\"</Command>"));
         assert!(x.contains("<Arguments>auto-backup --dir \"D:\\My Backups\\\\\" --name docs</Arguments>"));

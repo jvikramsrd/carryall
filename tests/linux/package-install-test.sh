@@ -1,8 +1,8 @@
 #!/bin/sh
 # Install a Carryall .deb or .rpm on this machine, check it, use it, remove it.
 #
-#   sh tests/linux/package-install-test.sh /path/to/carryall_0.1.1_amd64.deb
-#   sh tests/linux/package-install-test.sh /path/to/carryall-0.1.1-1.el9.x86_64.rpm
+#   sh tests/linux/package-install-test.sh /path/to/carryall_0.1.2_amd64.deb
+#   sh tests/linux/package-install-test.sh /path/to/carryall-0.1.2-1.el9.x86_64.rpm
 #
 # Needs root. It installs and removes a package, so run it only in a disposable machine.
 # Recommended packages (desktop portal, GL libraries) are NOT installed, so this tests the

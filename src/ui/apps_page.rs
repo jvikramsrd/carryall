@@ -407,7 +407,7 @@ impl App {
                         if !inv.hostname.is_empty() {
                             widgets::badge(ui, &inv.hostname, Tone::Neutral);
                         }
-                        widgets::badge(ui, &format!("{} packages found", core::fmt_int(inv.apps.len() as u64)), Tone::Neutral);
+                        widgets::badge(ui, &format!("{} {} found", core::fmt_int(inv.apps.len() as u64), if inv.apps.len() == 1 { "package" } else { "packages" }), Tone::Neutral);
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if widgets::button(ui, "Change source", Btn::Ghost, true).clicked() {
@@ -459,7 +459,7 @@ impl App {
                     if !inv.hostname.is_empty() {
                         widgets::badge(ui, &inv.hostname, Tone::Neutral);
                     }
-                    widgets::badge(ui, &format!("{} packages found", core::fmt_int(inv.apps.len() as u64)), Tone::Neutral);
+                    widgets::badge(ui, &format!("{} {} found", core::fmt_int(inv.apps.len() as u64), if inv.apps.len() == 1 { "package" } else { "packages" }), Tone::Neutral);
                 });
             }
         });
@@ -555,7 +555,7 @@ impl App {
             }
             let hidden = self.apps.hidden;
             if hidden > 0 && !self.apps.show_all {
-                ui.label(RichText::new(format!("{} libraries and system components are kept in the backup but not listed here.", core::fmt_int(hidden as u64))).size(12.0).color(p.faint));
+                ui.label(RichText::new(if hidden == 1 { "1 library and system component is kept in the backup but not listed here.".to_string() } else { format!("{} libraries and system components are kept in the backup but not listed here.", core::fmt_int(hidden as u64)) }).size(12.0).color(p.faint));
             }
         });
 

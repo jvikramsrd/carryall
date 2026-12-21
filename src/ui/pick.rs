@@ -174,7 +174,7 @@ impl ArchivePick {
                         widgets::badge_i(ui, Icon::Archive, "Includes app list", Tone::Ok);
                     }
                 });
-                ui.label(RichText::new(format!("{} files · {} · from {} ({}) on {}", core::fmt_int(h.files), core::human(h.bytes), h.hostname, h.user, util::date(h.created_unix))).color(p.muted));
+                ui.label(RichText::new(format!("{} · {} · from {} ({}) on {}", core::count_files(h.files), core::human(h.bytes), h.hostname, h.user, util::date(h.created_unix))).color(p.muted));
             }
             let inc = self.header.as_ref().filter(|h| !h.parents.is_empty()).map(|h| (h.parents.len(), h.stored_files, h.stored_bytes));
             if let Some((n, stored_files, stored_bytes)) = inc {
@@ -183,7 +183,7 @@ impl ArchivePick {
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
                     widgets::badge(ui, "Incremental", Tone::Accent);
-                    ui.label(RichText::new(format!("This file holds only {} new or changed files ({}). The rest is in {n} earlier backup{}, which must be kept with it.", core::fmt_int(stored_files), core::human(stored_bytes), if n == 1 { "" } else { "s" })).size(12.5).color(p.muted));
+                    ui.label(RichText::new(format!("This file holds only the new or changed files: {} ({}). The rest is in {n} earlier backup{}, which must be kept with it.", core::count_files(stored_files), core::human(stored_bytes), if n == 1 { "" } else { "s" })).size(12.5).color(p.muted));
                 });
                 match self.chain.clone() {
                     None => {

@@ -55,7 +55,7 @@ impl App {
                         }
                     });
                 });
-                ui.label(RichText::new(format!("{} files · {} stored ({} original)", core::fmt_int(h.files), core::human(h.archive_bytes), core::human(h.bytes))).color(p.text));
+                ui.label(RichText::new(format!("{} · {} stored ({} original)", core::count_files(h.files), core::human(h.archive_bytes), core::human(h.bytes))).color(p.text));
                 ui.label(RichText::new(util::truncate_start(&util::short_path(&h.path), 80)).size(12.0).color(p.faint));
                 ui.add_space(2.0);
                 ui.horizontal_wrapped(|ui| {

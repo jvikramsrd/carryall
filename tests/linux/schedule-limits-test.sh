@@ -93,7 +93,7 @@ T $BIN auto-backup --dir /mnt/small/bk --name s --no-apps $H/tiny >/dev/null 2>&
 first=$(ls /mnt/small/bk/s-*.tar.zst | head -n 1)
 T $BIN auto-backup --dir /mnt/small/bk --name s --no-apps --no-incremental $H/huge >/dev/null 2>&1; rc=$?
 chk "a full disk makes the run fail (exit $rc) and logs it" "[ $rc -ne 0 ] && logline /mnt/small/bk | grep -q 'FAILED No space left on device'"
-chk "  ...the earlier backup is still there and verifies" "T $BIN verify $first | grep -q 'match their checksums'"
+chk "  ...the earlier backup is still there and verifies" "T $BIN verify $first | grep -q 'match.*checksum'"
 chk "  ...no half-written archive was left" "[ \$(ls -A /mnt/small/bk | grep -v -e carryall-auto -e '^s-.*\.tar\.zst\$' -e lock | wc -l) -eq 0 ]"
 umount /mnt/small
 
@@ -145,7 +145,7 @@ if [ $CRON -eq 1 ]; then
   for i in $(seq 1 48); do ls $H/bk-cron/*.enc >/dev/null 2>&1 && break; sleep 5; done
   chk "cron ran the job on its own: an encrypted archive appeared" "ls $H/bk-cron/crontest-*.tar.zst.enc"
   chk "  ...it logged OK" "logline $H/bk-cron | grep -q '^OK crontest-'"
-  chk "  ...it verifies with the password file" "T $BIN --password-file $H/pw verify $H/bk-cron/crontest-*.tar.zst.enc | grep -q 'match their checksums'"
+  chk "  ...it verifies with the password file" "T $BIN --password-file $H/pw verify $H/bk-cron/crontest-*.tar.zst.enc | grep -q 'match.*checksum'"
   S $BIN schedule remove crontest --backend cron >/dev/null 2>&1
   chk "the cron job was removed again" "! runuser -u $U -- crontab -l 2>/dev/null | grep -q carryall"
 fi

@@ -76,7 +76,7 @@ impl App {
                     ui.label(RichText::new(name.as_str()).font(theme::font_sb(14.0)).color(if *on { p.text } else { p.muted }));
                     if let Some(l) = info {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.label(RichText::new(format!("{} files · {}", core::fmt_int(l.files), core::human(l.bytes))).size(12.5).color(p.muted));
+                            ui.label(RichText::new(format!("{} · {}", core::count_files(l.files), core::human(l.bytes))).size(12.5).color(p.muted));
                         });
                     }
                 });
@@ -154,7 +154,7 @@ impl App {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
                 ui.label(RichText::new(format!("{n} folder{} selected", if n == 1 { "" } else { "s" })).font(theme::font_sb(14.0)).color(p.text));
-                ui.label(RichText::new(if n == 0 { "Tick at least one folder.".to_string() } else { format!("{} files · {}", core::fmt_int(files), core::human(bytes)) }).size(12.5).color(if n == 0 { p.warn } else { p.muted }));
+                ui.label(RichText::new(if n == 0 { "Tick at least one folder.".to_string() } else { format!("{} · {}", core::count_files(files), core::human(bytes)) }).size(12.5).color(if n == 0 { p.warn } else { p.muted }));
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if widgets::button_i(ui, "Restore", Btn::Primary, n > 0 && !self.restore.pick.chain_blocking(), Some(Icon::Restore)).clicked() {

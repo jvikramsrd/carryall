@@ -35,7 +35,7 @@ impl App {
                 } else {
                     (Tone::Ok, Icon::ShieldCheck, "Your files are protected".to_string())
                 };
-                let msg = format!("Last backup {} · {} files · {}", util::ago(r.created_unix), core::fmt_int(r.files), core::human(r.archive_bytes));
+                let msg = format!("Last backup {} · {} · {}", util::ago(r.created_unix), core::count_files(r.files), core::human(r.archive_bytes));
                 widgets::banner(ui, tone, icon, &title, &msg, |ui| {
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
@@ -92,7 +92,7 @@ impl App {
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 0.0;
                             ui.label(RichText::new(util::date(h.created_unix)).font(theme::font_sb(14.0)).color(p.text));
-                            ui.label(RichText::new(format!("{} · {} files · {}", h.labels.join(", "), core::fmt_int(h.files), core::human(h.archive_bytes))).size(12.5).color(p.muted));
+                            ui.label(RichText::new(format!("{} · {} · {}", h.labels.join(", "), core::count_files(h.files), core::human(h.archive_bytes))).size(12.5).color(p.muted));
                         });
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             match h.verify_ok {
