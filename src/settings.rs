@@ -58,6 +58,8 @@ pub struct Settings {
     pub conflict: Conflict,
     pub sources: Vec<SavedSource>,
     pub history: Vec<BackupRecord>,
+    /// The first-start screen has been answered; it is never shown again.
+    pub welcomed: bool,
 }
 
 impl Default for Settings {
@@ -73,6 +75,7 @@ impl Default for Settings {
             conflict: Conflict::Overwrite,
             sources: Vec::new(),
             history: Vec::new(),
+            welcomed: false,
         }
     }
 }
