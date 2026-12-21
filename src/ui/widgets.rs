@@ -194,10 +194,19 @@ pub fn button(ui: &mut Ui, label: &str, kind: Btn, enabled: bool) -> Response {
 }
 
 pub fn button_i(ui: &mut Ui, label: &str, kind: Btn, enabled: bool, icon: Option<Icon>) -> Response {
+    button_sized(ui, label, kind, enabled, icon, 0.0)
+}
+
+/// A wider, taller button for the first-start screen.
+pub fn button_w(ui: &mut Ui, label: &str, kind: Btn, icon: Icon, width: f32) -> Response {
+    button_sized(ui, label, kind, true, Some(icon), width)
+}
+
+fn button_sized(ui: &mut Ui, label: &str, kind: Btn, enabled: bool, icon: Option<Icon>, width: f32) -> Response {
     let p = theme::pal(ui);
     let galley = ui.painter().layout_no_wrap(label.to_string(), theme::font_sb(13.5), Color32::PLACEHOLDER);
     let icon_w = if icon.is_some() { 25.0 } else { 0.0 };
-    let size = vec2(galley.size().x + icon_w + 32.0, 34.0);
+    let size = if width > 0.0 { vec2(width, 48.0) } else { vec2(galley.size().x + icon_w + 32.0, 34.0) };
     let (rect, resp) = ui.allocate_exact_size(size, if enabled { Sense::click() } else { Sense::hover() });
     let hov = ui.ctx().animate_bool_with_time(resp.id.with("hover"), enabled && resp.hovered(), 0.12);
     let down = enabled && resp.is_pointer_button_down_on();

@@ -817,6 +817,7 @@ fn script_sh(items: &[PlanItem], target: &Target, opts: &ScriptOpts) -> String {
                     "zypper" => "$SUDO zypper --non-interactive install flatpak",
                     "apk" => "$SUDO apk add flatpak",
                     "xbps" => "$SUDO xbps-install -Sy flatpak",
+                    "portage" => "$SUDO emerge --noreplace sys-apps/flatpak",
                     _ => "echo 'Install flatpak with your package manager first'",
                 };
                 if opts.dry_run {

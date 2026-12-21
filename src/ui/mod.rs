@@ -392,6 +392,34 @@ impl App {
         }
     }
 
+    fn welcome_ui(&mut self, ui: &mut Ui, ctx: &Context) {
+        let p = theme::pal(ui);
+        let mut pick: Option<Page> = None;
+        ui.vertical_centered(|ui| {
+            ui.add_space((ui.available_height() / 2.0 - 110.0).max(24.0));
+            ui.label(RichText::new("Carryall").font(theme::font_h(40.0)).color(p.text));
+            ui.label(RichText::new("What would you like to do?").size(15.0).color(p.muted));
+            ui.add_space(28.0);
+            let width = 2.0 * 180.0 + 14.0;
+            ui.allocate_ui(vec2(width, 34.0), |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 14.0;
+                    if widgets::button_w(ui, "Back up", Btn::Primary, Icon::Backup, 180.0).clicked() {
+                        pick = Some(Page::Backup);
+                    }
+                    if widgets::button_w(ui, "Restore", Btn::Secondary, Icon::Restore, 180.0).clicked() {
+                        pick = Some(Page::Restore);
+                    }
+                });
+            });
+        });
+        if let Some(page) = pick {
+            self.settings.welcomed = true;
+            self.save();
+            self.go(ctx, page);
+        }
+    }
+
     fn sidebar(&mut self, ui: &mut Ui, ctx: &Context, compact: bool) {
         let p = theme::pal(ui);
         // Brand
@@ -765,6 +793,14 @@ impl eframe::App for App {
             ctx.request_repaint();
         }
         self.handle_input(&ctx);
+
+        // Only on the very first start: nothing but the two things people come for.
+        if !self.settings.welcomed && self.settings.history.is_empty() && self.demo.is_none() && self.selftest.is_none() {
+            let p = theme::pal_ctx(&ctx);
+            egui::CentralPanel::default().frame(Frame::new().fill(p.bg)).show(ui, |ui| self.welcome_ui(ui, &ctx));
+            self.toasts_ui(&ctx);
+            return;
+        }
 
         let p = theme::pal_ctx(&ctx);
         let compact = ui.max_rect().width() < 880.0;
