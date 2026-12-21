@@ -89,8 +89,8 @@ cargo build --release --no-default-features --target x86_64-unknown-linux-musl
 support, for example AlmaLinux 9, which has glibc 2.34):
 
 ```sh
-packaging/deb/build-deb.sh target/release/carryall dist 0.1.2     # needs dpkg-deb
-packaging/rpm/build-rpm.sh target/release/carryall dist 0.1.2     # needs rpmbuild
+packaging/deb/build-deb.sh target/release/carryall dist 0.1.3     # needs dpkg-deb
+packaging/rpm/build-rpm.sh target/release/carryall dist 0.1.3     # needs rpmbuild
 ```
 
 ## Moving to another system, step by step
@@ -201,7 +201,6 @@ GitHub CLI, git settings and credentials, npm and Docker logins can travel with 
 - A different key or login already there is never replaced: the backed-up one is saved beside it, as `id_ed25519 (1)`.
 - Logins that an app keeps in the system's own password store (Windows Credential Manager, GNOME Keyring) are not
   files, so they are not included. Sign in again for those.
-- This is in the source, not yet in a release.
 
 ## Your list of apps, with or without installing
 

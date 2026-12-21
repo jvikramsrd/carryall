@@ -4,7 +4,7 @@
 %global _build_id_links none
 
 Name:           carryall
-Version:        %{?pkgversion}%{!?pkgversion:0.1.2}
+Version:        %{?pkgversion}%{!?pkgversion:0.1.3}
 Release:        1%{?dist}
 Summary:        Carry your files and app list between Windows and Linux
 License:        MIT
@@ -56,6 +56,9 @@ install -Dm644 %{_sourcedir}/LICENSE %{buildroot}%{_licensedir}/%{name}/LICENSE
 %license %{_licensedir}/%{name}/LICENSE
 
 %changelog
+* Mon Dec 21 2026 Jyothi Vikrama Simha Reddy Dirisinapu <169219183+jvikramsrd@users.noreply.github.com> - 0.1.3-1
+- Back up keys and app data (SSH, GPG, Claude and more), encrypted only
+- Sage green theme, new headings, start screen on first launch, buttons always in reach
 * Sun Dec 20 2026 Jyothi Vikrama Simha Reddy Dirisinapu <169219183+jvikramsrd@users.noreply.github.com> - 0.1.2-1
 - Windows scheduled backups run on battery and catch up missed runs; failed automatic runs are logged and announced
 - Post-restore checklist for this computer ("carryall checklist"); Ubuntu's Firefox, Chromium and Thunderbird
