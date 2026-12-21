@@ -189,6 +189,20 @@ What to know:
 - On Windows the task runs only while you are signed in. `schedule remove` also removes the empty `Carryall` folder in
   Task Scheduler once the last task is gone.
 
+## Keys and app data
+
+SSH keys, GPG, Claude (`~/.claude`, `~/.claude.json`, the desktop app's MCP settings), Codex, AWS, Kubernetes,
+GitHub CLI, git settings and credentials, npm and Docker logins can travel with a backup. Tick them under
+**Keys and app data** on the Back up page, or use `carryall backup … --keys`.
+
+- Nothing is ticked for you, and a backup containing any of them **must be encrypted**. Scheduled backups need a password file.
+- Restoring with "this computer's own folders" (`--standard`) puts each one back where its program looks for it.
+- On Linux they are restored readable only by you (600, new folders 700), so ssh accepts keys that came from Windows.
+- A different key or login already there is never replaced: the backed-up one is saved beside it, as `id_ed25519 (1)`.
+- Logins that an app keeps in the system's own password store (Windows Credential Manager, GNOME Keyring) are not
+  files, so they are not included. Sign in again for those.
+- This is in the source, not yet in a release.
+
 ## Your list of apps, with or without installing
 
 Whatever you decide about installing, you keep a copy of what the old computer had:
@@ -294,7 +308,7 @@ Settings or with `--exclude`.
 
 ```sh
 carryall backup  OUT.tar.zst DIR [DIR…] [--no-apps] [--level 1-19] [-x PATTERN] [--no-default-excludes]
-                 [--incremental EARLIER_BACKUP [--full-every N]] [--app-settings]
+                 [--incremental EARLIER_BACKUP [--full-every N]] [--app-settings] [--keys]
 carryall restore ARCHIVE DEST [--standard] [--only LABEL] [--conflict overwrite|skip|keep-both] [--no-app-list] [--base FOLDER]
 carryall verify  ARCHIVE [--base FOLDER]
 carryall info    ARCHIVE                      # what is inside: folders, size, source OS, app list, earlier backups needed

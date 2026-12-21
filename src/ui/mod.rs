@@ -473,6 +473,27 @@ impl App {
         if t < 1.0 {
             ctx.request_repaint();
         }
+        if self.page == Page::Backup || (self.page == Page::Restore && self.restore.pick.header.is_some()) {
+            let pal = theme::pal(ui);
+            let bar = Frame::new().fill(pal.bg).inner_margin(Margin { left: 0, right: 0, top: 10, bottom: 0 });
+            egui::Panel::bottom("action_bar").frame(bar).show(ui, |ui| {
+                let w = ui.available_width().min(920.0);
+                let pad = ((ui.available_width() - w) / 2.0).max(0.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    ui.add_space(pad);
+                    ui.vertical(|ui| {
+                        ui.set_width(w - 4.0);
+                        ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
+                        if self.page == Page::Backup {
+                            self.backup_bar(ui, ctx);
+                        } else {
+                            self.restore_bar(ui, ctx);
+                        }
+                    });
+                });
+            });
+        }
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.set_opacity(ease);
             ui.add_space((1.0 - ease) * 14.0);

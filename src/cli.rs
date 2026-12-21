@@ -52,6 +52,9 @@ pub enum Command {
         /// They can hold saved logins or tokens, so encrypt the backup.
         #[arg(long)]
         app_settings: bool,
+        /// Also back up keys and app data found on this computer (SSH, GPG, Claude, AWS, git and more). Needs a password.
+        #[arg(long)]
+        keys: bool,
     },
     /// Restore an archive
     Restore {
@@ -361,11 +364,19 @@ pub fn run(cli: Cli) -> Result<()> {
         let _ = PASSWORD_FILE.set(f.clone());
     }
     match cli.cmd {
-        Command::Backup { out, dirs, no_apps, level, excludes, no_default_excludes, incremental, full_every, app_settings } => {
+        Command::Backup { out, dirs, no_apps, level, excludes, no_default_excludes, incremental, full_every, app_settings, keys } => {
             let mut sources: Vec<Source> = dirs
                 .iter()
-                .map(|p| Source { label: p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Folder".into()), path: p.clone(), excludes: Vec::new() })
+                .map(|p| Source { label: crate::secrets::exact_label(p).map(String::from).or_else(|| p.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_else(|| "Folder".into()), path: p.clone(), excludes: Vec::new() })
                 .collect();
+            if keys {
+                for (label, path) in crate::secrets::found() {
+                    if !sources.iter().any(|s| s.label == label) {
+                        eprintln!("Adding {label} ({})", path.display());
+                        sources.push(Source { label: label.into(), path, excludes: Vec::new() });
+                    }
+                }
+            }
             if app_settings {
                 for f in catalog::settings_folders() {
                     eprintln!("Adding the settings of {} ({})", f.app, f.path.display());

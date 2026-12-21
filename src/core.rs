@@ -317,7 +317,7 @@ fn standard_target(label: &str) -> Option<PathBuf> {
         "Videos" => dirs::video_dir(),
         "Desktop" => dirs::desktop_dir(),
         "Downloads" => dirs::download_dir(),
-        _ => None,
+        _ => crate::secrets::restore_dir(label),
     }
 }
 
@@ -503,6 +503,10 @@ fn load_base(path: &Path, password: Option<&str>, out: &Path, job: &Job) -> Resu
 }
 
 pub fn backup(opts: &BackupOptions, job: &Job) -> Result<Report> {
+    let secret = |s: &Source| crate::secrets::is_label(&s.label) || crate::secrets::label_of(&s.path).is_some();
+    if opts.password.is_none() && opts.sources.iter().any(secret) {
+        bail!("Keys and app data (SSH, GPG, Claude and the like) are only backed up encrypted. Set a password, or leave them out.");
+    }
     let p = &job.progress;
     p.set_phase(Phase::Preparing);
     let base = match &opts.base {
@@ -561,7 +565,10 @@ pub fn backup(opts: &BackupOptions, job: &Job) -> Result<Report> {
             if own_names.iter().any(|n| n == ent.file_name()) && fs::canonicalize(ent.path()).is_ok_and(|c| own_files.contains(&c)) {
                 continue;
             }
-            let rel = ent.path().strip_prefix(&src.path)?;
+            let mut rel = ent.path().strip_prefix(&src.path)?;
+            if rel.as_os_str().is_empty() {
+                rel = Path::new(ent.file_name()); // the source is a single file
+            }
             let mut name = src.label.clone();
             for c in rel.components() {
                 name.push('/');
@@ -1246,8 +1253,17 @@ impl Restorer<'_> {
                 }
             }
         }
+        let secret = crate::secrets::is_label(label);
+        // keys stay private whatever the old system recorded (Windows has no such permissions, and ssh refuses open keys)
+        let mode = if secret { (mode & 0o700) | 0o600 } else { mode };
         if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+            let mut dirs = fs::DirBuilder::new();
+            dirs.recursive(true);
+            #[cfg(unix)]
+            if secret {
+                std::os::unix::fs::DirBuilderExt::mode(&mut dirs, 0o700); // only folders that are created here
+            }
+            dirs.create(parent).with_context(|| format!("creating {}", parent.display()))?;
         }
         // Write next to the target and rename into place when complete: an interrupted restore never leaves
         // half a file under its real name, and renaming replaces a link instead of writing through it.
@@ -1271,6 +1287,11 @@ impl Restorer<'_> {
                 let _ = file.set_modified(UNIX_EPOCH + std::time::Duration::from_secs(secs));
             }
             drop(file);
+            // A different key or login already in its real place is never replaced: the old one is kept beside it.
+            if secret && o.standard && target.exists() && fs::read(&target).ok() != fs::read(&tmp).ok() {
+                target = unique_path(&target);
+                self.kept_both += 1;
+            }
             fs::rename(&tmp, &target).with_context(|| format!("writing {}", target.display()))?;
             Ok(())
         })();

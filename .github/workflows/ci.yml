@@ -77,7 +77,7 @@ jobs:
           path: bin
       - run: sudo apt-get update && sudo apt-get install -y strace cron
       - name: Incremental and automatic backups
-        run: chmod +x bin/carryall && sh tests/linux/incremental-test.sh "$PWD/bin/carryall"
+        run: chmod +x bin/carryall && sh tests/linux/incremental-test.sh "$PWD/bin/carryall" && sh tests/linux/keys-test.sh "$PWD/bin/carryall"
       - name: Each file is read once
         run: sh tests/linux/read-once-test.sh "$PWD/bin/carryall"
 
