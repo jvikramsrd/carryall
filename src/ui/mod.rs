@@ -626,7 +626,7 @@ impl App {
                 ui.label(RichText::new(line).color(p.text));
             }
             if ft > 0 {
-                ui.label(RichText::new(format!("{} of {} files", core::fmt_int(fd), core::fmt_int(ft))).size(12.5).color(p.muted));
+                ui.label(RichText::new(format!("{} of {}", core::fmt_int(fd), core::count_files(ft))).size(12.5).color(p.muted));
             }
             if !item.is_empty() {
                 ui.label(RichText::new(util::truncate_start(&item, 62)).monospace().size(11.5).color(p.faint));

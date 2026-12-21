@@ -135,6 +135,8 @@ pub fn family_of(d: &Distro, windows: bool) -> Family {
 }
 
 /// Windows reports BatteryFlag 128 for "no system battery" and 255 for "unknown".
+// Only the Windows power check calls this outside tests, so other builds would warn that it is unused.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn battery_flag_means_battery(flag: u8) -> bool {
     flag & 128 == 0 && flag != 255
 }

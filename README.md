@@ -89,8 +89,8 @@ cargo build --release --no-default-features --target x86_64-unknown-linux-musl
 support, for example AlmaLinux 9, which has glibc 2.34):
 
 ```sh
-packaging/deb/build-deb.sh target/release/carryall dist 0.1.1     # needs dpkg-deb
-packaging/rpm/build-rpm.sh target/release/carryall dist 0.1.1     # needs rpmbuild
+packaging/deb/build-deb.sh target/release/carryall dist 0.1.2     # needs dpkg-deb
+packaging/rpm/build-rpm.sh target/release/carryall dist 0.1.2     # needs rpmbuild
 ```
 
 ## Moving to another system, step by step
@@ -149,7 +149,7 @@ Carryall uses the scheduler your computer already has instead of running a backg
 |---|---|---|
 | Linux with systemd | a systemd *user* timer | `Persistent=true`: a backup missed while the computer was off runs when it is next on |
 | Linux without systemd | your user crontab | one line tagged `# carryall:<name>`; cron does not catch up on missed runs |
-| Windows | Task Scheduler, under `Carryall\<name>` | runs as you while you are signed in, **also on battery power**; a backup missed while the PC was off or asleep runs as soon as it can |
+| Windows | Task Scheduler, under `Carryall\<name>` | runs as you while you are signed in, **also on battery power**; the setting for a backup missed while the PC was off or asleep is on, but a real sleep test has not been run (see *What has not been run*) |
 
 ```sh
 carryall schedule add docs --dir ~/Backups --every daily --at 02:00 --password-file ~/.carryall-pw ~/Documents ~/Pictures
@@ -181,8 +181,11 @@ What to know:
 - The computer has to be on at the scheduled time (except for the systemd catch-up above).
 - **Windows tasks made by v0.1.1 or earlier do not run on battery power and never catch up a missed run.** They were
   registered with Windows' defaults (*don't start on battery*, *stop on battery*, *don't run a missed start*), which on a
-  laptop means no backups while unplugged. This is fixed on `main` and in releases after v0.1.1: run `carryall schedule
+  laptop means no backups while unplugged. This is fixed in v0.1.2 and later: run `carryall schedule
   add` again with the same name (or save the schedule again in Settings) and the old task is replaced.
+- **A Windows task can run for up to 30 days.** Windows stops a task when it reaches its time limit, and the earlier
+  limit of 24 hours would have cut a very large backup off on a slow drive. A task made by an earlier build keeps the
+  24-hour limit until `schedule add` is run again.
 - On Windows the task runs only while you are signed in. `schedule remove` also removes the empty `Carryall` folder in
   Task Scheduler once the last task is gone.
 
@@ -388,9 +391,10 @@ containers (Debian, Ubuntu, Fedora, AlmaLinux, Arch, openSUSE Tumbleweed and Alp
 
 ### What has been run
 
-Last full run: 20 December 2026, on a Windows 11 PC with each distribution in its own WSL2 instance (real package
-managers, real network; the instances were reused from earlier runs, not recreated). Everything below was run on the
-code in this repository (version 0.1.1).
+Last full run: 21 December 2026, on version 0.1.2 (the release files in `dist/release-0.1.2`), on a Windows 11 PC with
+each distribution in its own WSL2 instance (real package managers, real network; the instances were reused from
+earlier runs, not recreated). Everything below was run on the 0.1.2 files. Where a result was run on an earlier build
+instead, the text says so.
 
 **Distribution test** (`tests/linux/run-wsl.ps1`, the static command-line build):
 
@@ -405,45 +409,70 @@ code in this repository (version 0.1.1).
 
 **Also passing**
 
-- *Unit tests*: 56 on Windows (the GUI build and the command-line-only build) and 59 on Linux (some tests only run on
-  Unix, for file permissions).
-- *Windows ⇄ Linux* (`tests/linux/cross-os.ps1`) on all six distributions: encrypted archives restored on the other
-  system byte for byte (accents, CJK, spaces, CRLF, empty and binary files), names Windows can't store renamed rather
-  than dropped. `tests/linux/packaging-test.sh` (install and uninstall scripts) on all six.
-- *Packages*: the `.deb` installed, used and removed on Debian 13 and Ubuntu 24.04 (17 / 17 checks each); the `.rpm` on
-  Fedora 44, AlmaLinux 9 and openSUSE Tumbleweed (16 / 16 each); the Arch package, built with `makepkg` (which runs the
-  unit tests) and tested on Arch (16 / 16). Installing the `.rpm` (on Fedora and openSUSE) or the `.deb` (on Debian) with
-  recommended packages switched on, as by default, pulls in every library the GUI loads, for Wayland and for X11
-  (an earlier build of the packages did not list them all: the program stopped at start-up on openSUSE under X11, and
-  on Fedora under Wayland, until a library was installed by hand).
-- *Incremental and automatic backups*: 37 checks on Debian 13 with the static build (encrypted full → incremental →
-  incremental chain, restore identical with a deleted file, a missing earlier backup named and nothing written,
-  `--base`, damage in an earlier backup detected, `--full-every`, four automatic runs, log and lock behaviour,
-  generated systemd units accepted by `systemd-analyze verify`, a real crontab add, list, replace and remove). The same
-  chain was run end to end on Windows (encrypted, restore identical, missing earlier backup refused, `--base`).
+- *Unit tests*: 74 on Windows with the GUI build and 73 with the command-line-only build, and 77 in the Linux check step
+  of the Arch package (the GUI build, release). Some tests only run on Unix, for file permissions.
+- *Windows ⇄ Linux* (`tests/linux/cross-os.ps1`, the Windows console build) on all six distributions: encrypted archives
+  restored on the other system byte for byte (accents, CJK, spaces, CRLF, empty and binary files), and names Windows
+  can't store renamed rather than dropped.
+- *Packages* (`tests/linux/package-install-test.sh`): the `.deb` on Debian 13 (17 / 17 checks), the `.rpm` on AlmaLinux 9
+  (16 / 16) and the Arch package on Arch Linux (16 / 16). Each was installed, checked with `dpkg -V`, `rpm -V` or
+  `pacman -Qkk`, used for an encrypted backup, verify and restore, and removed without leftovers. The Arch package is
+  built with `makepkg`, which runs the unit tests first. Installing with recommended packages switched on, as a desktop
+  does, pulls in the libraries the GUI loads for Wayland and for X11; the GUI self-test below runs that way.
+- *Incremental and automatic backups* (`tests/linux/incremental-test.sh`): 37 / 37 on Debian 13 with the installed `.deb`
+  (encrypted full → incremental → incremental chain, restore identical with a deleted file, a missing earlier backup
+  named and nothing written, `--base`, damage in an earlier backup detected, `--full-every`, four automatic runs, log and
+  lock behaviour, generated systemd units accepted by `systemd-analyze verify`, a real crontab add, list, replace and
+  remove). `tests/linux/schedule-limits-test.sh`: 32 / 32 on Debian 13 (failures are logged and say why, a full disk
+  keeps the earlier backup and leaves no half-written file, a second run waits for the lock, desktop notices, a
+  missing program is reported, and cron fires a scheduled backup by itself).
 - *Each file is read once*: with `strace`, a 64 MiB file is read exactly 64 MiB (67,108,864 bytes) during a backup. A
   unit test checks that the progress bar passes at least four positions inside one 48 MiB file.
-- *Memory and speed*: 150,003 files (529 MB): a full backup takes 6 s and 210 MiB of memory at most, an incremental
-  backup with nothing changed 3.4 s and 235 MiB, verifying a whole chain uses 112 MiB, restoring one 12 s and 112 MiB.
-  `valgrind` reports no leaks or invalid accesses for backup, incremental backup, info, verify and restore of a chain,
-  automatic backup, `schedule add --print`, `apps list`, `apps plan --guesses` and `apps settings`.
+- *Speed and memory* (Debian 13 in WSL, the installed `.deb`; the memory is the largest peak `/usr/bin/time` reported):
+  - 150,003 ordinary files (529 MB): a full backup 4.0 s and 162 MiB; verify 1.4 s and 82 MiB; the first automatic backup
+    3.6 s and 162 MiB; an automatic backup with nothing changed 2.2 s and 187 MiB; verifying a chain 1.6 s and 116 MiB;
+    restore 10.4 s and 95 MiB. The restored files match the source.
+  - 1,000,000 files (477 MB): backup 31 s and 477 MiB; verify 3.2 s; restore 70 s and 582 MiB. Every file matches.
+  - 1,800,000 files with paths of about 495 characters (858 MB): backup 7 min and 3.8 GiB; verify passes; restore 3 min
+    37 s and 4.2 GiB. Every file matches.
+  - 2,200,000 files with paths of 194 characters (1.0 GB), encrypted, on the final build: backup 8 min 12 s and 2.2 GiB;
+    verify 12 s and 2.1 GiB; restore 4 min 15 s and 2.7 GiB. Every file matches (`diff -r`). The restore also writes the
+    app list next to the restored folder, which is why it reports one more file than the backup held.
+  - One 9.0 GB file: backup 32 s and 107 MiB; verify 17 s and 71 MiB; restore 30 s and 71 MiB. The restored file has the
+    same SHA-256 as the source.
+- *Speed and memory on Windows* (this PC, Windows 11, the final console build; 150,000 files of random data, 537 MB;
+  peak memory sampled while each step ran): a full backup 16 to 17 s and 170 MiB; verify 1.0 s and 93 MiB; the first
+  automatic backup 18 to 25 s and 170 MiB; an automatic backup with nothing changed 1.3 s and 163 MiB. Restore took
+  143 to 177 s and 113 MiB, about fifteen times the Linux time for the same files. The cause was not established; a
+  likely one is the antivirus scanning each new file, which was not tested. In one rerun the backup took 646 s; the
+  same backup run alone took 17 s, and that difference was not explained. Every file restored byte for byte.
+- *Valgrind* (`--error-exitcode=99`): eight steps on 2,000 files (backup, info, verify, restore, two automatic backups,
+  verifying and restoring a chain) report no leaks and no invalid memory accesses.
+- *FAT32* (a loop-mounted FAT32 image, not a USB stick): a backup of a 4.2 GiB file fails with the plain message, names
+  exFAT and NTFS, and leaves no partial file; a 95 MB backup to the same volume is written and verifies. Restoring a
+  4.5 GB file onto the volume fails with the same message and leaves no partial file (folders the restore had started
+  to create remain); a 100 MB file restores to the same volume byte for byte.
 - *Nix*: a real Nix 2.35.6 (installed from Fedora's own repository): availability checks and a real install of
   packages from a generated script (19 / 19).
 - *Omarchy*: an Arch machine set up to look like Omarchy (its `os-release`, web-app launchers in
   `~/.local/share/applications`) is recognised, its web apps are listed with their address, and the `omarchy` target
   plans pacman, AUR and Flatpak steps (the AUR step against a stand-in `yay`, see below).
-- *GUI*: the self-test (backup → verify → restore, byte for byte) passed on the Windows release build, and under WSLg on
-  Debian 13 and Ubuntu 24.04 (from the `.deb`), Fedora 44 and openSUSE Tumbleweed (from the `.rpm`), each in a Wayland
-  session and in an X11 session; all ten screens render on Debian, Fedora and openSUSE under software OpenGL. The Linux
-  GUI uses 205 to 245 MB of memory in those runs. That is software rendering inside WSL, not a native desktop.
-- *Windows*: the generated PowerShell script for a Linux app list was dry-run against the real winget catalog (10 of
-  10 succeeded), and `schedule add --print` prints the task definition it would register.
-- *A real Windows scheduled task*, on the development PC (Windows 11, running on battery for part of the test), using
-  the release exe: a daily task made by `schedule add` fired on its own at the set time and made an encrypted
-  incremental backup on top of an earlier one, and that chain verified and restored byte for byte. Hourly and weekly
-  tasks were accepted by Windows with the right triggers and next run times, and `schedule remove` removed all of them.
-  The first attempt found the battery bug described under *Automatic backups*: the task was skipped while on battery
-  and stayed "Queued"; with the settings changed, the same task ran.
+- *GUI self-test* (`CARRYALL_SELFTEST`: backup → verify → restore, then a byte-for-byte check of 40 files), each package
+  installed with its recommended libraries, under WSLg, in a Wayland session and in an X11 session: passed ten of ten on
+  Debian 13 and Ubuntu 24.04 (`.deb`), Fedora 44 and openSUSE Tumbleweed (`.rpm`), and Arch Linux (package, with its
+  optional libraries). The Windows release exe passed too. That is software rendering inside WSL, not a native desktop.
+- *Windows*: `schedule add --print` prints the task definition it would register, and the final build's task settings are
+  listed in *Windows scheduled task* below. The generated PowerShell script for a Linux app list was dry-run against the
+  real winget catalog (10 of 10) on 0.1.1.
+- *Windows scheduled task*, on the development PC (Windows 11, running on battery for part of the test), with the 0.1.2
+  release exe before the 30-day change: a daily task made by `schedule add` fired on its own at the set time and made an
+  encrypted incremental backup on top of an earlier one, and that chain verified and restored byte for byte. Hourly and
+  weekly tasks were accepted by Windows with the right triggers and next run times, and `schedule remove` removed all of
+  them. The first attempt found the battery bug described under *Automatic backups*: the task was skipped while on
+  battery and stayed "Queued"; with the settings changed, the same task ran. On the final build, a daily task made by
+  `schedule add` fired at its set time (06:48:01 on 21 December 2026, on AC power), wrote a backup that verified (15 of
+  15 files) and restored byte for byte, and `schedule remove` removed the task. Task Scheduler reports the time limit as
+  30 days (`P30D`). The battery path was not retested on the final build.
 - *Security*: an archive with an entry named `../.bashrc-test` is refused and nothing is written outside the destination;
   `cargo audit` reports no known vulnerabilities (see [SECURITY.md](SECURITY.md)).
 - *CI*: the GitHub Actions workflow runs on every push (build and tests on Windows and Linux, the static build, the
@@ -453,6 +482,29 @@ code in this repository (version 0.1.1).
   installs (Carryall listed them as failed and printed zypper's message, as it should). The test now swaps in `gawk`
   first. That was reproduced and checked in a WSL openSUSE set up the same way (34 passed with the conflict, 36 of 36
   after the swap).
+
+**Changed in 0.1.2 after testing.** Running every test again on the final build found the problems below; each is fixed
+and was rerun:
+
+- *Windows tasks can run for 30 days, not 24 hours.* Windows' default limit of 24 hours would cut a very large backup to a
+  slow drive off partway through. A new task has a 30-day limit. Tasks made by an earlier build keep the 24-hour limit
+  until `schedule add` is run again.
+- *Very large backups.* A backup of 1.8 million files with paths of about 500 characters was written by the earlier 0.1.2
+  build, but its verify and restore refused the checksum list as "not plausible", because the list was over the 1 GiB
+  limit. The limit is now 16 GiB, and the list is written more compactly. Verify and restore pass on that backup now.
+- *Less memory per file.* A file's name was copied once more than it needed to be. On 1.8 million files with long paths,
+  the backup's peak memory fell from 5.1 GiB to 3.8 GiB.
+- *A drive that cannot hold a large file.* A file over 4 GB on a FAT32 drive gets a plain explanation that names exFAT and
+  NTFS, instead of only "File too large (os error 27)".
+- *Singular wording.* "1 file", "1 package found" and "The file matches its checksum." Earlier builds printed "1 files".
+- *Arch package, X11.* Its optional dependencies now include four X11 libraries (`libxcursor`, `libxi`, `libxrandr`,
+  `libxkbcommon-x11`); without them an X11 session stopped at start-up.
+- *Packages and recommended libraries.* An earlier build did not list every library the GUI loads, so the program stopped
+  at start-up on openSUSE under X11 and on Fedora under Wayland until a library was installed by hand. The packages list
+  them now.
+- *Compiler warning.* A Windows-only function was reported as unused on Linux; the warning is gone.
+
+The winget script dry run (10 of 10 against the real catalog) was run on 0.1.1 and is not repeated for this release.
 
 ### What has **not** been run
 
@@ -472,7 +524,17 @@ code in this repository (version 0.1.1).
 - **A missed run being caught up on Windows.** The catch-up setting is registered and read back, but the PC was not
   switched off or put to sleep over a scheduled time to see the backup run afterwards. (On Linux it was tested: a
   systemd timer fired by itself, and after the distro was stopped with its timer stamp two days old, the missed run
-  happened at start-up. That was a stopped WSL distro, not a power cut.)
+  happened at start-up. That was a stopped WSL distro, not a power cut.) One attempt on Windows registered a time that had
+  already passed; Task Scheduler then schedules the next occurrence rather than a missed run, so that attempt showed
+  nothing either way.
+- **Speed and memory on Windows** were measured for one tree of 150,000 files on this PC only. Restore there is about
+  fifteen times slower than on Linux, and its cause is not established.
+- **Restoring a file over 4 GB onto a FAT32 drive** was tested on a loop-mounted FAT32 image in WSL, not on a USB stick.
+- **Backups beyond 2.2 million files.** A run of 3 million files on the final build was stopped part way when this PC ran
+  out of memory, and was not finished. 3 million files passed on an earlier build, before the last memory change.
+- **CI on this version.** Nothing has been pushed, so the GitHub Actions workflow has not run on it.
+- **Wayland in WSLg.** In earlier 0.1.2 runs the Wayland session sometimes failed with "Connection reset by peer" (on
+  openSUSE and Arch). In the final runs all ten Wayland runs passed. The cause of the earlier failures is not known.
 - **Clicking through the schedule form with a mouse** and the native file dialog for the password file. The GUI's
   add, list and remove path was run by the self-test (`CARRYALL_SELFTEST_SCHEDULE=1`) on Windows and under WSLg on
   Debian, and the form's validation has unit tests, but nobody clicked the buttons.
@@ -535,6 +597,15 @@ Some earlier limitations are gone; the ones below are real and are not something
   it can use.
 - **The app catalog covers 93 popular apps** (plus the ones you add yourself). For anything else Carryall can only
   offer a same-name package that may be a different program, or leave it for you under "Not recognised".
+- **Memory grows with the number of files.** Carryall keeps a record for each file until the archive is written, so a
+  backup or a restore needs about 0.5 KB of memory per file for ordinary names and about 2.2 KB per file for paths of
+  500 characters. Measured: 1,000,000 ordinary files peaked at 0.5 GB during a backup, and 1,800,000 files with
+  500-character paths at 3.8 GB during a backup and 4.2 GB during a restore; 2,200,000 files with 194-character paths at
+  2.2 GiB during a backup and 2.7 GiB during a restore. A run of 3 million files on the final build was not finished
+  (the PC ran out of memory), so a backup of several million files needs proportionally more memory; split a larger
+  tree into several backups.
+- **FAT32 drives** (common on USB sticks) cannot hold a file over 4 GB. Carryall says so plainly and leaves no partial
+  file behind; use an exFAT or NTFS drive for such a backup.
 - **Licences and sign-ins cannot be read from an app**, so they cannot be moved. Carryall tells you which apps need
   them. Settings are only found for about 16 apps, are not applied on the new system for you, and anything kept in
   the Windows registry is out of reach.

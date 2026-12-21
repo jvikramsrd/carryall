@@ -23,6 +23,10 @@ optdepends=(
   'xdg-desktop-portal-kde: file dialogs on KDE Plasma'
   'zenity: file dialogs when there is no desktop portal'
   'libx11: X11 sessions'
+  'libxcursor: X11 sessions'
+  'libxi: X11 sessions'
+  'libxrandr: X11 sessions'
+  'libxkbcommon-x11: X11 sessions'
   'yay: install AUR apps from an app plan'
 )
 # Rust links the C pieces itself; makepkg's link-time optimisation flags are for C programs.

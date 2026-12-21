@@ -39,7 +39,10 @@ const INCREMENTAL_VERSION: u32 = 3;
 /// able to make that unbounded, so anything larger than these limits is refused before it is read.
 const MAX_HEADER: u64 = 8 << 20;
 const MAX_APPS: u64 = 64 << 20;
-const MAX_MANIFEST: u64 = 1 << 30;
+// The checksum list has one entry per file (about 150 bytes plus the path's length, in JSON): 16 GiB is far beyond
+// any real backup and only guards against a damaged size field. The old 1 GiB limit refused to verify or restore an
+// archive of 1.8 million files with 500-character paths, although the backup itself had been written.
+const MAX_MANIFEST: u64 = 16 << 30;
 
 // ---------------------------------------------------------------------------
 // Data types
@@ -582,7 +585,7 @@ pub fn backup(opts: &BackupOptions, job: &Job) -> Result<Report> {
     if links > 20 {
         job.log(format!("... and {} more symbolic links", links - 20));
     }
-    job.log(format!("Found {} files ({})", plan.len(), human(total)));
+    job.log(format!("Found {} ({})", count_files(plan.len() as u64), human(total)));
 
     // Incremental: a file whose size and modification time are what the previous backup recorded is not read or
     // stored again; its entry is carried over, pointing at the archive that holds it.
@@ -610,7 +613,7 @@ pub fn backup(opts: &BackupOptions, job: &Job) -> Result<Report> {
             parents.push(found.ok_or_else(|| anyhow!("The previous backup refers to an earlier backup that it does not describe. Make a new full backup."))?);
         }
         p.set_totals(plan.len() as u64 - kept, total - kept_bytes);
-        job.log(format!("{} files are unchanged and stay in earlier backups; {} are new or changed ({})", kept, plan.len() as u64 - kept, human(total - kept_bytes)));
+        job.log(format!("Unchanged, staying in earlier backups: {}. New or changed: {} ({})", count_files(kept), count_files(plan.len() as u64 - kept), human(total - kept_bytes)));
     }
     let incremental = !parents.is_empty();
 
@@ -637,11 +640,11 @@ pub fn backup(opts: &BackupOptions, job: &Job) -> Result<Report> {
     let file = BufWriter::with_capacity(1 << 20, create_new_file(&partial, 0o600).with_context(|| format!("creating {}", opts.out.display()))?);
     let result = match opts.password.as_deref() {
         Some(pw) => crypto::EncryptWriter::new(file, pw).and_then(|w| {
-            let (w, m, warn) = write_archive(w, &header, opts.apps.as_ref(), &plan, opts.level, job)?;
+            let (w, m, warn) = write_archive(w, &header, opts.apps.as_ref(), plan, opts.level, job)?;
             w.finish()?.flush()?;
             Ok((m, warn))
         }),
-        None => write_archive(file, &header, opts.apps.as_ref(), &plan, opts.level, job).and_then(|(mut w, m, warn)| {
+        None => write_archive(file, &header, opts.apps.as_ref(), plan, opts.level, job).and_then(|(mut w, m, warn)| {
             w.flush()?;
             Ok((m, warn))
         }),
@@ -650,7 +653,7 @@ pub fn backup(opts: &BackupOptions, job: &Job) -> Result<Report> {
         Ok(v) => v,
         Err(e) => {
             let _ = fs::remove_file(&partial); // never leave a half-written archive behind
-            return Err(e);
+            return Err(explain_drive_limit(e));
         }
     };
     if let Err(e) = fs::rename(&partial, &opts.out) {
@@ -674,19 +677,19 @@ pub fn backup(opts: &BackupOptions, job: &Job) -> Result<Report> {
     };
     let mut message = if incremental {
         format!(
-            "{} files ({}) are covered. {} new or changed ({}) were saved as a {} archive; {} unchanged files stay in the earlier backups this one builds on.",
-            fmt_int(record.files),
+            "Covered: {} ({}). New or changed: {} ({}), saved as a {} archive. Unchanged: {}, which stay in the earlier backups this one builds on.",
+            count_files(record.files),
             human(total),
-            fmt_int(header.stored_files),
+            count_files(header.stored_files),
             human(header.stored_bytes),
             human(archive_bytes),
-            fmt_int(kept)
+            count_files(kept)
         )
     } else {
-        format!("{} files ({}) saved as a {} archive.", fmt_int(record.files), human(total), human(archive_bytes))
+        format!("{} ({}) saved as a {} archive.", count_files(record.files), human(total), human(archive_bytes))
     };
     if removed > 0 {
-        message.push_str(&format!(" {} files from the previous backup are no longer included (deleted, or folders no longer selected).", fmt_int(removed as u64)));
+        message.push_str(&format!(" Removed since the previous backup: {} (deleted, or folders no longer selected).", count_files(removed as u64)));
     }
     if warnings > 0 {
         message.push_str(&format!(" {warnings} item(s) were skipped. See details."));
@@ -756,7 +759,23 @@ fn data_header(size: u64, mtime: Option<u64>, mode: u32) -> tar::Header {
     h
 }
 
-fn write_archive<W: Write>(sink: W, header: &Header, apps: Option<&crate::apps::Inventory>, plan: &[Planned], level: i32, job: &Job) -> Result<(W, Manifest, usize)> {
+/// Some drives refuse a file above a size limit: FAT32, which many USB sticks use, stops at 4 GB per file. Say what
+/// to do about that instead of only the system's "File too large" text (which stays in the message).
+fn explain_drive_limit(e: anyhow::Error) -> anyhow::Error {
+    let too_large = e.chain().any(|c| {
+        c.downcast_ref::<io::Error>().is_some_and(|io| {
+            // Linux and macOS report EFBIG, which Rust names FileTooLarge; Windows reports ERROR_FILE_TOO_LARGE (223)
+            io.kind() == io::ErrorKind::FileTooLarge || (cfg!(windows) && io.raw_os_error() == Some(223))
+        })
+    });
+    if too_large {
+        anyhow!("This drive cannot hold a file this large. FAT32 drives (common on USB sticks) stop at 4 GB per file, so use an exFAT or NTFS drive instead. ({e:#})")
+    } else {
+        e
+    }
+}
+
+fn write_archive<W: Write>(sink: W, header: &Header, apps: Option<&crate::apps::Inventory>, plan: Vec<Planned>, level: i32, job: &Job) -> Result<(W, Manifest, usize)> {
     let p = &job.progress;
     let mut enc = zstd::Encoder::new(sink, level)?;
     let threads = std::thread::available_parallelism().map(|n| n.get() as u32).unwrap_or(1).clamp(1, 8);
@@ -774,8 +793,8 @@ fn write_archive<W: Write>(sink: W, header: &Header, apps: Option<&crate::apps::
     let mut warnings = 0usize;
     for f in plan {
         job.check()?;
-        if let Some(k) = &f.keep {
-            entries.push(k.clone()); // unchanged since the previous backup: nothing to read or store
+        if let Some(k) = f.keep {
+            entries.push(k); // unchanged since the previous backup: nothing to read or store
             continue;
         }
         p.set_item(&f.name);
@@ -807,7 +826,8 @@ fn write_archive<W: Write>(sink: W, header: &Header, apps: Option<&crate::apps::
             warnings += 1;
             job.log(format!("{} shrank while it was being backed up; the copy may be incomplete", f.path.display()));
         }
-        entries.push(Entry { path: f.name.clone(), size: f.size, sha256: hex::encode(hasher.finalize()), mtime, stored_in: None });
+        // The name is moved, not copied: a large backup holds one name per file in memory, not two.
+        entries.push(Entry { path: f.name, size: f.size, sha256: hex::encode(hasher.finalize()), mtime, stored_in: None });
         p.file_done();
     }
 
@@ -821,7 +841,8 @@ fn write_archive<W: Write>(sink: W, header: &Header, apps: Option<&crate::apps::
         user: header.user.clone(),
         entries,
     };
-    let json = serde_json::to_vec_pretty(&manifest)?;
+    // Compact JSON: the checksum list is the largest part of an archive's metadata, and indentation would add a third to it
+    let json = serde_json::to_vec(&manifest)?;
     tar.append_data(&mut data_header(json.len() as u64, None, 0o644), MANIFEST, json.as_slice())?;
     let w = tar.into_inner()?.finish()?;
     Ok((w, manifest, warnings))
@@ -1255,7 +1276,7 @@ impl Restorer<'_> {
         })();
         if let Err(err) = copied {
             let _ = fs::remove_file(&tmp);
-            return Err(err);
+            return Err(explain_drive_limit(err));
         }
         self.written_here.insert(collision_key(&target));
         self.written.push((name.to_string(), hex::encode(hasher.finalize())));
@@ -1384,7 +1405,7 @@ pub fn restore(o: &RestoreOptions, job: &Job) -> Result<Report> {
         bail!("{missing} file(s) listed in the archive were missing from it. The archive may be damaged.");
     }
 
-    let mut message = format!("{} files restored and verified.", fmt_int(r.written.len() as u64));
+    let mut message = format!("{} restored and verified.", count_files(r.written.len() as u64));
     let mut notes = Vec::new();
     if from_earlier > 0 {
         notes.push(format!("{from_earlier} of them came from earlier backups"));
@@ -1554,10 +1575,10 @@ pub fn verify_with(archive: &Path, password: Option<&str>, bases: &[PathBuf], jo
         }
     }
     if bad > 0 || missing > 0 {
-        bail!("{bad} damaged and {missing} missing out of {} files.", manifest.entries.len());
+        bail!("{bad} damaged and {missing} missing out of {}.", count_files(manifest.entries.len() as u64));
     }
     let stored_elsewhere = manifest.entries.iter().filter(|e| e.stored_in.is_some()).count();
-    let mut message = format!("All {} files match their checksums.", fmt_int(ok as u64));
+    let mut message = if ok == 1 { "The file matches its checksum.".to_string() } else { format!("All {} files match their checksums.", fmt_int(ok as u64)) };
     if stored_elsewhere > 0 {
         message.push_str(&format!(" {} of them are stored in {} earlier backup(s), which were checked too.", fmt_int(stored_elsewhere as u64), earlier.len()));
     }
@@ -1586,6 +1607,11 @@ pub fn human(n: u64) -> String {
     format!("{v:.1} PB")
 }
 
+/// "1 file" or "3,412 files": a count with its noun in the right form.
+pub fn count_files(n: u64) -> String {
+    if n == 1 { "1 file".to_string() } else { format!("{} files", fmt_int(n)) }
+}
+
 pub fn fmt_int(n: u64) -> String {
     let s = n.to_string();
     let mut out = String::new();
@@ -1610,6 +1636,16 @@ mod tests {
 
     fn job() -> Job {
         Job { tx: channel().0, cancel: Arc::new(AtomicBool::new(false)), progress: Arc::new(Progress::default()) }
+    }
+
+    #[test]
+    fn a_file_too_large_for_the_drive_gets_a_plain_explanation() {
+        let big = anyhow!(io::Error::new(io::ErrorKind::FileTooLarge, "File too large (os error 27)")).context("writing big.bin");
+        let said = format!("{:#}", explain_drive_limit(big));
+        assert!(said.contains("exFAT or NTFS") && said.contains("File too large"), "{said}");
+        // any other error is passed on unchanged
+        let other = anyhow!(io::Error::new(io::ErrorKind::NotFound, "gone")).context("writing a.txt");
+        assert_eq!(format!("{:#}", explain_drive_limit(other)), "writing a.txt: gone");
     }
 
     #[test]
@@ -1789,7 +1825,7 @@ mod tests {
         let mut b = tar::Builder::new(Vec::new());
         let mut h = tar::Header::new_gnu();
         h.set_path(MANIFEST).unwrap();
-        h.set_size(5 << 30);
+        h.set_size(MAX_MANIFEST + 1); // one byte over the limit: refused by its size, before anything is read
         h.set_mode(0o644);
         h.set_cksum();
         b.append(&h, &[][..]).unwrap();
@@ -2008,7 +2044,7 @@ mod tests {
             let inc1 = root.join("inc1.tar.zst");
             let r = make(&src, &inc1, pw, Some(&full)).unwrap();
             assert!(r.record.as_ref().unwrap().incremental, "{}", r.message);
-            assert!(r.message.contains("no longer included"), "a deleted file must be mentioned: {}", r.message);
+            assert!(r.message.contains("Removed since the previous backup: 1 file"), "a deleted file must be mentioned: {}", r.message);
             let h = read_header(&inc1, pw).unwrap();
             assert_eq!((h.version, h.depth, h.files, h.stored_files), (INCREMENTAL_VERSION, 1, 4, 2));
             assert_eq!(h.parents.len(), 1);
