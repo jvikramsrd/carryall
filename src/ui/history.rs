@@ -34,7 +34,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 1.0;
-                        ui.label(RichText::new(util::date(h.created_unix)).font(theme::font_sb(15.0)).color(p.text));
+                        ui.label(RichText::new(util::date(h.created_unix)).font(theme::font_h(16.0)).color(p.text));
                         ui.label(RichText::new(format!("{} · {}", util::ago(h.created_unix), h.labels.join(", "))).size(12.5).color(p.muted));
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

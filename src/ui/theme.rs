@@ -32,17 +32,17 @@ pub struct Pal {
 }
 
 pub const LIGHT: Pal = Pal {
-    bg: Color32::from_rgb(246, 247, 251),
+    bg: Color32::from_rgb(245, 247, 242),
     sidebar: Color32::from_rgb(255, 255, 255),
     card: Color32::from_rgb(255, 255, 255),
-    raised: Color32::from_rgb(250, 250, 253),
-    hover: Color32::from_rgb(242, 243, 248),
-    border: Color32::from_rgb(230, 232, 240),
-    border_strong: Color32::from_rgb(208, 212, 225),
+    raised: Color32::from_rgb(249, 250, 247),
+    hover: Color32::from_rgb(240, 243, 236),
+    border: Color32::from_rgb(226, 231, 220),
+    border_strong: Color32::from_rgb(203, 211, 197),
     input: Color32::from_rgb(255, 255, 255),
-    text: Color32::from_rgb(24, 27, 38),
-    muted: Color32::from_rgb(101, 108, 128),
-    faint: Color32::from_rgb(150, 156, 175),
+    text: Color32::from_rgb(29, 36, 29),
+    muted: Color32::from_rgb(92, 102, 90),
+    faint: Color32::from_rgb(120, 130, 117),
     accent: Color32::from_rgb(92, 122, 90),
     accent_hover: Color32::from_rgb(78, 106, 77),
     accent_soft: Color32::from_rgb(232, 239, 229),
@@ -61,15 +61,15 @@ pub const LIGHT: Pal = Pal {
 pub const DARK: Pal = Pal {
     bg: Color32::from_rgb(0, 0, 0),
     sidebar: Color32::from_rgb(0, 0, 0),
-    card: Color32::from_rgb(10, 11, 15),
-    raised: Color32::from_rgb(18, 19, 25),
-    hover: Color32::from_rgb(27, 28, 37),
-    border: Color32::from_rgb(33, 35, 46),
-    border_strong: Color32::from_rgb(58, 62, 80),
+    card: Color32::from_rgb(10, 13, 10),
+    raised: Color32::from_rgb(18, 22, 18),
+    hover: Color32::from_rgb(27, 33, 27),
+    border: Color32::from_rgb(34, 42, 34),
+    border_strong: Color32::from_rgb(60, 72, 59),
     input: Color32::from_rgb(0, 0, 0),
-    text: Color32::from_rgb(236, 238, 245),
-    muted: Color32::from_rgb(150, 157, 179),
-    faint: Color32::from_rgb(112, 119, 142),
+    text: Color32::from_rgb(236, 241, 233),
+    muted: Color32::from_rgb(153, 166, 149),
+    faint: Color32::from_rgb(118, 130, 115),
     accent: Color32::from_rgb(101, 134, 99),
     accent_hover: Color32::from_rgb(119, 153, 116),
     accent_soft: Color32::from_rgb(24, 36, 24),
@@ -93,6 +93,11 @@ pub fn pal_ctx(ctx: &egui::Context) -> &'static Pal {
 
 pub fn semibold() -> FontFamily {
     FontFamily::Name("semibold".into())
+}
+
+/// Bold, for titles only: it sets headings apart from the interface text.
+pub fn font_h(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("heading".into()))
 }
 
 pub fn font(size: f32) -> FontId {
@@ -134,6 +139,20 @@ fn load_fonts(ctx: &egui::Context) {
                 "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
             ],
         ),
+        (
+            "heading",
+            &[
+                "C:/Windows/Fonts/segoeuib.ttf",
+                "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+                "/usr/share/fonts/noto/NotoSans-Bold.ttf",
+                "/usr/share/fonts/google-noto/NotoSans-Bold.ttf",
+                "/usr/share/fonts/truetype/ubuntu/Ubuntu-B.ttf",
+                "/usr/share/fonts/ubuntu/Ubuntu-B.ttf",
+                "/usr/share/fonts/cantarell/Cantarell-Bold.otf",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+                "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+            ],
+        ),
     ];
     let mut fonts = FontDefinitions::default();
     let defaults = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
@@ -151,6 +170,9 @@ fn load_fonts(ctx: &egui::Context) {
     } else {
         regular_first
     };
+    // without a bold face on this computer, titles use the semibold one
+    let heading = if loaded.contains(&"heading") { std::iter::once("heading".to_string()).chain(sb.clone()).collect() } else { sb.clone() };
+    fonts.families.insert(FontFamily::Name("heading".into()), heading);
     fonts.families.insert(semibold(), sb);
     ctx.set_fonts(fonts);
 }
@@ -211,7 +233,7 @@ pub fn install(ctx: &egui::Context) {
             (TextStyle::Small, font(11.5)),
             (TextStyle::Body, font(14.0)),
             (TextStyle::Button, font(14.0)),
-            (TextStyle::Heading, font_sb(22.0)),
+            (TextStyle::Heading, font_h(22.0)),
             (TextStyle::Monospace, FontId::monospace(12.5)),
         ]
         .into();

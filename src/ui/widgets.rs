@@ -64,7 +64,7 @@ pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 
 pub fn card_title(ui: &mut Ui, title: &str, hint: Option<&str>) {
     let p = theme::pal(ui);
-    ui.label(RichText::new(title).font(theme::font_sb(15.0)).color(p.text));
+    ui.label(RichText::new(title).font(theme::font_h(17.0)).color(p.text));
     if let Some(h) = hint {
         ui.label(RichText::new(h).size(12.5).color(p.muted));
     }
@@ -80,7 +80,7 @@ pub fn fold(ui: &mut Ui, title: &str, summary: &str, open: &mut bool, add: impl 
             ui.vertical(|ui| {
                 ui.set_max_width(text_w);
                 ui.spacing_mut().item_spacing.y = 1.0;
-                ui.label(RichText::new(title).font(theme::font_sb(15.0)).color(p.text));
+                ui.label(RichText::new(title).font(theme::font_h(17.0)).color(p.text));
                 ui.label(RichText::new(summary).size(12.5).color(p.muted));
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -99,7 +99,7 @@ pub fn fold(ui: &mut Ui, title: &str, summary: &str, open: &mut bool, add: impl 
 
 pub fn page_header(ui: &mut Ui, title: &str, subtitle: &str) {
     let p = theme::pal(ui);
-    ui.label(RichText::new(title).font(theme::font_sb(26.0)).color(p.text));
+    ui.label(RichText::new(title).font(theme::font_h(31.0)).color(p.text));
     ui.label(RichText::new(subtitle).size(14.0).color(p.muted));
     ui.add_space(14.0);
 }
@@ -152,7 +152,7 @@ pub fn empty_state(ui: &mut Ui, icon: Icon, title: &str, text: &str) {
         ui.painter().circle_filled(r.center(), 32.0, p.accent_soft);
         icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(28.0, 28.0)), icon, p.accent_text_on_soft(), p.accent_soft);
         ui.add_space(6.0);
-        ui.label(RichText::new(title).font(theme::font_sb(17.0)).color(p.text));
+        ui.label(RichText::new(title).font(theme::font_h(18.0)).color(p.text));
         ui.label(RichText::new(text).color(p.muted));
     });
     ui.add_space(20.0);

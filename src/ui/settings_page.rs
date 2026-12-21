@@ -305,13 +305,7 @@ impl App {
                     ui.end_row();
                     if sc.kind == 2 {
                         widgets::field_label(ui, "On");
-                        ui.horizontal_wrapped(|ui| {
-                            for (i, d) in DAYS.iter().enumerate() {
-                                if ui.selectable_label(sc.day == i as u8, *d).clicked() {
-                                    sc.day = i as u8;
-                                }
-                            }
-                        });
+                        widgets::segmented(ui, &mut sc.day, &std::array::from_fn::<_, 7, _>(|i| (i as u8, DAYS[i])));
                         ui.end_row();
                     }
                     widgets::field_label(ui, if sc.kind == 0 { "Minute past the hour" } else { "Time (24 hours)" });
