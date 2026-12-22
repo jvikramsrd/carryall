@@ -232,7 +232,7 @@ impl App {
         let s = &mut self.settings;
 
         widgets::card(ui, |ui| {
-            widgets::card_title(ui, "Appearance", None);
+            widgets::card_title(ui, Icon::Sun, "Appearance", None);
             dirty |= widgets::segmented(ui, &mut s.theme, &[(ThemePref::System, "Match system"), (ThemePref::Light, "Light"), (ThemePref::Dark, "Dark")]);
             ui.add_space(8.0);
             widgets::field_label(ui, "Text size");
@@ -240,7 +240,7 @@ impl App {
         });
 
         widgets::card(ui, |ui| {
-            widgets::card_title(ui, "Backup defaults", None);
+            widgets::card_title(ui, Icon::Backup, "Backup defaults", None);
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 1.0;
@@ -278,7 +278,7 @@ impl App {
         let mut sched_remove: Option<String> = None;
         let mut sched_open: Option<bool> = None;
         widgets::card(ui, |ui| {
-            widgets::card_title(ui, "Automatic backups", Some("Carryall can back up on a schedule using this computer's own scheduler (systemd or cron on Linux, Task Scheduler on Windows). Only what changed is saved each time."));
+            widgets::card_title(ui, Icon::Clock, "Automatic backups", Some("Carryall can back up on a schedule using this computer's own scheduler (systemd or cron on Linux, Task Scheduler on Windows). Only what changed is saved each time."));
             let sc = &mut self.settings_state.sched;
             match &sc.list {
                 None => {
@@ -433,7 +433,7 @@ impl App {
         let s = &mut self.settings;
 
         widgets::card(ui, |ui| {
-            widgets::card_title(ui, "Skipped files", Some("Names matching these patterns are left out of backups. * matches anything, ? matches one character."));
+            widgets::card_title(ui, Icon::Filter, "Skipped files", Some("Names matching these patterns are left out of backups. * matches anything, ? matches one character."));
             let mut remove = None;
             ui.horizontal_wrapped(|ui| {
                 for (i, pat) in s.excludes.iter().enumerate() {
@@ -467,7 +467,7 @@ impl App {
         });
 
         widgets::card(ui, |ui| {
-            widgets::card_title(ui, "Restore default", None);
+            widgets::card_title(ui, Icon::Restore, "Restore default", None);
             ui.horizontal(|ui| {
                 ui.label(RichText::new("When a file already exists").font(theme::font_sb(14.0)).color(p.text));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -480,7 +480,7 @@ impl App {
         let mut open_dir = false;
         let mut shortcuts = false;
         widgets::card(ui, |ui| {
-            widgets::card_title(ui, "Your data", Some("Carryall has no account and sends nothing anywhere. Files go only where you save them."));
+            widgets::card_title(ui, Icon::Lock, "Your data", Some("Carryall has no account and sends nothing anywhere. Files go only where you save them."));
             if let Some(f) = Settings::file() {
                 ui.label(RichText::new(util::short_path(&f)).monospace().size(12.0).color(p.faint));
             }
@@ -500,7 +500,7 @@ impl App {
         });
 
         widgets::card(ui, |ui| {
-            widgets::card_title(ui, "About", None);
+            widgets::card_title(ui, Icon::Info, "About", None);
             ui.label(RichText::new(format!("Carryall {}", env!("CARGO_PKG_VERSION"))).font(theme::font_sb(14.0)).color(p.text));
             ui.label(RichText::new("Free and open source (GPL-3.0), by Jyothi Vikrama Simha Reddy Dirisinapu. Backups are plain tar + zstd files; encrypted ones use Argon2id and XChaCha20-Poly1305.").size(12.5).color(p.muted));
             ui.add_space(4.0);

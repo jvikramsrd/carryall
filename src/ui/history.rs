@@ -43,7 +43,7 @@ impl App {
         let dir = self.settings.out_dir.clone();
         let mut open = st.open;
         let mut delete = false;
-        widgets::fold(ui, "Remove old backups", "Free space without breaking a backup that is still needed.", &mut open, |ui| {
+        widgets::fold(ui, Icon::Trash, "Remove old backups", "Free space without breaking a backup that is still needed.", &mut open, |ui| {
             if st.names.is_empty() {
                 ui.label(RichText::new("There are no backups in the backup folder.").color(p.muted));
                 return;

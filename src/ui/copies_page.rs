@@ -234,7 +234,7 @@ impl App {
         let same = found.main.as_ref().is_some_and(|m| found.same_drive(m));
 
         widgets::card(ui, |ui| {
-            widgets::card_title(ui, if rule.met() { "Your backup is well protected" } else { "How safe is your newest backup?" }, Some("Experts call this the 3-2-1 rule: three copies, two kinds of storage, one copy somewhere else."));
+            widgets::card_title(ui, if rule.met() { Icon::ShieldCheck } else { Icon::Shield }, if rule.met() { "Your backup is well protected" } else { "How safe is your newest backup?" }, Some("Experts call this the 3-2-1 rule: three copies, two kinds of storage, one copy somewhere else."));
             rule_rows(ui, &rule, same);
         });
 
@@ -246,7 +246,7 @@ impl App {
             let encrypted = found.newest.as_ref().is_some_and(|n| n.0.to_string_lossy().ends_with(".enc"));
             let behind = found.newest.as_ref().is_some_and(|n| n.0.is_file()) && found.copies.iter().any(|c| c.0 && !c.1);
             widgets::card(ui, |ui| {
-                widgets::card_title(ui, "Every new backup is copied to", Some("This happens by itself after each backup. A drive that isn't connected is skipped. Connect it and open this page, or let the next backup do it."));
+                widgets::card_title(ui, Icon::Copies, "Every new backup is copied to", Some("This happens by itself after each backup. A drive that isn't connected is skipped. Connect it and open this page, or let the next backup do it."));
                 for (i, (c, (there, has))) in self.settings.copies.iter_mut().zip(found.copies.iter().copied()).enumerate() {
                     if i > 0 {
                         widgets::divider(ui);
@@ -304,7 +304,7 @@ impl App {
         let used = |to: &Path| self.settings.out_dir.as_deref().is_some_and(|d| d == to) || self.settings.copies.iter().any(|c| Path::new(&c.to) == to);
         let free_places: Vec<&Place> = found.places.iter().skip(1).filter(|x| !used(&x.folder()) && !used(&x.path)).collect();
         widgets::card(ui, |ui| {
-            widgets::card_title(ui, "Add a drive or an online folder", Some("Plug in a USB drive and it appears here. Folders of Google Drive, OneDrive, Dropbox and Nextcloud appear when their program is set up on this computer."));
+            widgets::card_title(ui, Icon::Plus, "Add a drive or an online folder", Some("Plug in a USB drive and it appears here. Folders of Google Drive, OneDrive, Dropbox and Nextcloud appear when their program is set up on this computer."));
             for (i, x) in free_places.iter().enumerate() {
                 if i > 0 {
                     widgets::divider(ui);
@@ -351,7 +351,7 @@ impl App {
         let mut connect: Option<&'static str> = None;
         let mut help = false;
         widgets::card(ui, |ui| {
-            widgets::card_title(ui, "Online accounts", Some("Only encrypted backups go online, so the company that stores them can't read your files."));
+            widgets::card_title(ui, Icon::Cloud, "Online accounts", Some("Only encrypted backups go online, so the company that stores them can't read your files."));
             match &self.copies.accounts {
                 None => {
                     ui.horizontal(|ui| {

@@ -23,7 +23,7 @@ impl App {
         widgets::page_header(ui, "Check a backup", "Make sure a backup is complete and undamaged, before you need it.");
         self.verify.pick.ui(ui, ctx, "Backup file", "Choose the file to check, or drop it on this window.");
         widgets::card(ui, |ui| {
-            widgets::card_title(ui, "What this does", None);
+            widgets::card_title(ui, Icon::Info, "What this does", None);
             ui.label(RichText::new("Every file inside the backup is read and compared with the checksum saved when the backup was made. Nothing is restored or changed. It takes about as long as reading the file once.").color(p.muted));
             ui.add_space(4.0);
             ui.label(RichText::new("A backup you have never verified is only a hope. Check important ones now and then.").size(12.5).color(p.faint));

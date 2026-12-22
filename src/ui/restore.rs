@@ -1,6 +1,6 @@
 //! Restore page.
 
-use super::icons::Icon;
+use super::icons::{self, Icon};
 use super::pick::ArchivePick;
 use super::widgets::{self, Btn, Tone};
 use super::{App, Kind, Page, theme, util};
@@ -164,7 +164,7 @@ impl App {
         let Some(h) = self.restore.pick.header.clone() else { return };
 
         widgets::card(ui, |ui| {
-            widgets::card_title(ui, "What to restore", None);
+            widgets::card_title(ui, Icon::Folder, "What to restore", None);
             widgets::segmented(ui, &mut self.restore.single, &[(false, "Whole folders"), (true, "Single files")]);
             ui.add_space(4.0);
             if self.restore.single {
@@ -187,6 +187,7 @@ impl App {
                 ui.horizontal(|ui| {
                     let r = widgets::checkbox(ui, on);
                     widgets::ticked(&r, *on, name);
+                    widgets::folder_tile(ui, icons::for_folder(name), *on);
                     ui.label(RichText::new(name.as_str()).font(theme::font_sb(14.0)).color(if *on { p.text } else { p.muted }));
                     if let Some(l) = info {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -198,7 +199,7 @@ impl App {
         });
 
         widgets::card(ui, |ui| {
-            widgets::card_title(ui, "Where to put it", None);
+            widgets::card_title(ui, Icon::Pin, "Where to put it", None);
             widgets::segmented(ui, &mut self.restore.standard, &[(true, "This computer's own folders"), (false, "One folder I choose")]);
             ui.add_space(2.0);
             let text = if self.restore.standard {
@@ -220,7 +221,7 @@ impl App {
         });
 
         widgets::card(ui, |ui| {
-            widgets::card_title(ui, "If a file already exists", None);
+            widgets::card_title(ui, Icon::Copies, "If a file already exists", None);
             widgets::segmented(ui, &mut self.restore.conflict, &[(Conflict::Overwrite, "Replace it"), (Conflict::Skip, "Keep mine"), (Conflict::KeepBoth, "Keep both")]);
             let t = match self.restore.conflict {
                 Conflict::Overwrite => "The file from the backup replaces the one on this computer.",
@@ -366,7 +367,7 @@ fn after_restore_card(ui: &mut Ui, open: &mut bool) {
     let found = device::found_summary(&c.profile);
     let count: usize = c.groups.iter().map(|g| g.steps.len()).sum();
     let summary = format!("{count} steps that suit {}. Carryall never runs them.", c.profile.distro_name);
-    widgets::fold(ui, "After you restore", &summary, open, |ui| {
+    widgets::fold(ui, Icon::Steps, "After you restore", &summary, open, |ui| {
         ui.label(RichText::new("A badge marks each command that changes this computer.").size(12.5).color(p.muted));
         if !found.is_empty() {
             ui.label(RichText::new(format!("Found on this computer: {found}")).size(12.5).color(p.muted));

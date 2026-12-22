@@ -1,6 +1,6 @@
 //! Back up page: pick folders, destination, encryption, then go.
 
-use super::icons::Icon;
+use super::icons::{self, Icon};
 use super::widgets::{self, Btn, Tone};
 use super::{App, Kind, theme, util};
 use crate::apps;
@@ -193,7 +193,7 @@ impl App {
         let mut remove: Option<usize> = None;
         let mut go_settings = false;
         widgets::card(ui, |ui| {
-            widgets::card_title(ui, "Folders", None);
+            widgets::card_title(ui, Icon::Folder, "Folders", None);
             let rows: Vec<usize> = (0..self.settings.sources.len()).filter(|&i| !is_secret(&self.settings.sources[i])).collect();
             self.source_rows(ui, &rows, &mut remove);
             ui.add_space(4.0);
@@ -210,7 +210,7 @@ impl App {
             let summary = if on.is_empty() { "SSH, GPG, Claude and other logins. None ticked; they are only saved encrypted.".to_string() } else { format!("Ticked: {}. Saved encrypted only.", on.join(", ")) };
             let before = on.len();
             let mut open = self.backup.open_keys;
-            widgets::fold(ui, "Keys and app data", &summary, &mut open, |ui| self.source_rows(ui, &keys, &mut remove));
+            widgets::fold(ui, Icon::Key, "Keys and app data", &summary, &mut open, |ui| self.source_rows(ui, &keys, &mut remove));
             self.backup.open_keys = open;
             // ticking a key switches the password on, so it is asked for right away
             if keys.iter().filter(|&&i| self.settings.sources[i].on).count() > before {
@@ -228,7 +228,7 @@ impl App {
             let mut add: Option<usize> = None;
             let mut open = self.backup.open_apps;
             let summary = format!("{} app{} found. Add their settings folders if you want them too.", found.len(), if found.len() == 1 { "" } else { "s" });
-            widgets::fold(ui, "Settings of your apps", &summary, &mut open, |ui| {
+            widgets::fold(ui, Icon::Grid, "Settings of your apps", &summary, &mut open, |ui| {
                 ui.label(RichText::new("You copy back what you need by hand. Settings can hold saved logins, so encrypt the backup.").size(12.5).color(p.muted));
                 for (i, f) in found.iter().enumerate() {
                     if i > 0 {
@@ -261,7 +261,7 @@ impl App {
 
         // ---- destination
         widgets::card(ui, |ui| {
-            widgets::card_title(ui, "Save to", Some("A new file is created each time. Older backups are never overwritten."));
+            widgets::card_title(ui, Icon::Disk, "Save to", Some("A new file is created each time. Older backups are never overwritten."));
             let found = self.copies.found.clone().unwrap_or_default();
             // the deepest place the folder is in: a drive can be opened inside the home folder
             let dir = self.settings.out_dir.clone().unwrap_or_default();
@@ -348,7 +348,7 @@ impl App {
         });
         let mut open = self.backup.open_more;
         let summary = format!("App list {}, {}, {} patterns skipped.", if self.settings.include_apps { "included" } else { "left out" }, if self.settings.incremental { "only changes saved" } else { "full backup each time" }, self.settings.excludes.len());
-        widgets::fold(ui, "More options", &summary, &mut open, |ui| {
+        widgets::fold(ui, Icon::Sliders, "More options", &summary, &mut open, |ui| {
             ui.add_space(6.0);
             if widgets::switch_row(ui, "Include the list of installed apps", "A record of your apps travels with the backup, so you can always see what you had. Installing any of them again is optional. Only names and versions are stored.", &mut self.settings.include_apps) {
                 let _ = self.settings.save();
@@ -389,7 +389,7 @@ impl App {
                 ui.vertical(|ui| {
                     ui.set_max_width((ui.available_width() - 130.0).max(120.0));
                     ui.spacing_mut().item_spacing.y = 1.0;
-                    ui.label(RichText::new("Do this automatically").font(theme::font_h(17.0)).color(p.text));
+                    widgets::heading(ui, Icon::Clock, "Do this automatically");
                     ui.label(RichText::new("Every day or every week, without having to think of it.").size(12.5).color(p.muted));
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -413,10 +413,13 @@ impl App {
             ui.horizontal(|ui| {
                 let r = widgets::checkbox(ui, &mut s.on);
                 widgets::ticked(&r, s.on, s.label.trim_start_matches("Keys - "));
+                widgets::folder_tile(ui, icons::for_folder(&s.label), s.on);
+                // what is left beside the size on the right
+                let fits = (((ui.available_width() - 150.0) / 6.8) as usize).clamp(14, 52);
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     ui.label(RichText::new(s.label.trim_start_matches("Keys - ")).font(theme::font_sb(14.0)).color(if s.on { p.text } else { p.muted }));
-                    ui.label(RichText::new(util::truncate_start(&util::short_path(&s.path), 52)).size(12.0).color(p.faint));
+                    ui.label(RichText::new(util::truncate_start(&util::short_path(&s.path), fits)).size(12.0).color(p.faint));
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if s.custom && widgets::icon_button(ui, Icon::Trash, "Remove this folder from the list").clicked() {

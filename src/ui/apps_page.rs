@@ -1,7 +1,7 @@
 //! Apps page: take the list of apps from a computer or backup and plan how to
 //! get them (or good alternatives) onto another system.
 
-use super::icons::Icon;
+use super::icons::{self, Icon};
 use super::pick::ArchivePick;
 use super::theme::{self, Pal};
 use super::widgets::{self, Btn, Tone};
@@ -310,6 +310,8 @@ fn matches_filter(it: &PlanItem, f: &str) -> bool {
 }
 
 fn plan_row(ui: &mut Ui, p: &Pal, it: &mut PlanItem, n: usize) {
+    // in a narrow window the choice goes under the name instead of over it
+    let narrow = ui.available_width() < 640.0;
     ui.horizontal(|ui| {
         let can = it.selected.is_some();
         ui.add_enabled_ui(can, |ui| {
@@ -318,7 +320,7 @@ fn plan_row(ui: &mut Ui, p: &Pal, it: &mut PlanItem, n: usize) {
         });
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(&it.name).font(theme::font_sb(14.0)).color(if can { p.text } else { p.muted }));
                 if it.kind == PKind::Alternative {
                     widgets::badge(ui, "Alternative", Tone::Accent);
@@ -349,40 +351,52 @@ fn plan_row(ui: &mut Ui, p: &Pal, it: &mut PlanItem, n: usize) {
                 }
             }
         });
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if it.choices.len() > 1 {
-                let mut sel = it.selected;
-                let text = it.chosen().map(choice_label).unwrap_or_default();
-                egui::ComboBox::from_id_salt(("choice", n)).selected_text(util::truncate_end(&text, 44)).width(330.0).show_ui(ui, |ui| {
-                    for (ci, c) in it.choices.iter().enumerate() {
-                        let mut label = choice_label(c);
-                        match c.available {
-                            Some(true) => label.push_str("  ✓"),
-                            Some(false) => label.push_str("  (not in repositories)"),
-                            None => {}
-                        }
-                        if ui.selectable_label(sel == Some(ci), label).clicked() {
-                            sel = Some(ci);
-                        }
-                    }
-                });
-                it.selected = sel;
-            } else if let Some(c) = it.chosen() {
-                ui.label(RichText::new(format!("{} ({})", util::truncate_end(plan::base_name(c.pkg()), 38), c.manager)).monospace().size(12.0).color(p.muted));
-            }
-            if let Some(c) = it.chosen() {
+        if !narrow {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| plan_choice(ui, p, it, n, 330.0));
+        }
+    });
+    if narrow {
+        ui.horizontal(|ui| {
+            ui.add_space(28.0);
+            let width = (ui.available_width() - 110.0).clamp(120.0, 330.0);
+            plan_choice(ui, p, it, n, width);
+        });
+    }
+}
+
+/// What will be installed for an app, and whether it was found.
+fn plan_choice(ui: &mut Ui, p: &Pal, it: &mut PlanItem, n: usize, width: f32) {
+    if it.choices.len() > 1 {
+        let mut sel = it.selected;
+        let text = it.chosen().map(choice_label).unwrap_or_default();
+        egui::ComboBox::from_id_salt(("choice", n)).selected_text(util::truncate_end(&text, (width / 7.5) as usize)).width(width).show_ui(ui, |ui| {
+            for (ci, c) in it.choices.iter().enumerate() {
+                let mut label = choice_label(c);
                 match c.available {
-                    Some(true) => {
-                        widgets::badge_i(ui, Icon::Check, "Found", Tone::Ok);
-                    }
-                    Some(false) => {
-                        widgets::badge_i(ui, Icon::Alert, "Not found", Tone::Warn);
-                    }
+                    Some(true) => label.push_str("  ✓"),
+                    Some(false) => label.push_str("  (not in repositories)"),
                     None => {}
+                }
+                if ui.selectable_label(sel == Some(ci), label).clicked() {
+                    sel = Some(ci);
                 }
             }
         });
-    });
+        it.selected = sel;
+    } else if let Some(c) = it.chosen() {
+        ui.label(RichText::new(format!("{} ({})", util::truncate_end(plan::base_name(c.pkg()), 38), c.manager)).monospace().size(12.0).color(p.muted));
+    }
+    if let Some(c) = it.chosen() {
+        match c.available {
+            Some(true) => {
+                widgets::badge_i(ui, Icon::Check, "Found", Tone::Ok);
+            }
+            Some(false) => {
+                widgets::badge_i(ui, Icon::Alert, "Not found", Tone::Warn);
+            }
+            None => {}
+        }
+    }
 }
 
 impl App {
@@ -403,13 +417,19 @@ impl App {
         if compact {
             widgets::card(ui, |ui| {
                 ui.horizontal(|ui| {
-                    if let Some(inv) = &self.apps.inv {
-                        widgets::badge_i(ui, if inv.os == "windows" { Icon::Windows } else { Icon::Linux }, &format!("{}{}", if inv.distro.is_empty() { util::os_name(&inv.os).to_string() } else { inv.distro.clone() }, if inv.wsl { " (WSL)" } else { "" }), Tone::Accent);
-                        if !inv.hostname.is_empty() {
-                            widgets::badge(ui, &inv.hostname, Tone::Neutral);
-                        }
-                        widgets::badge(ui, &format!("{} {} found", core::fmt_int(inv.apps.len() as u64), if inv.apps.len() == 1 { "package" } else { "packages" }), Tone::Neutral);
-                    }
+                    // the badges take a second line in a narrow window, and never run under the button
+                    ui.vertical(|ui| {
+                        ui.set_max_width((ui.available_width() - 140.0).max(120.0));
+                        ui.horizontal_wrapped(|ui| {
+                            if let Some(inv) = &self.apps.inv {
+                                widgets::badge_i(ui, if inv.os == "windows" { Icon::Windows } else { Icon::Linux }, &format!("{}{}", if inv.distro.is_empty() { util::os_name(&inv.os).to_string() } else { inv.distro.clone() }, if inv.wsl { " (WSL)" } else { "" }), Tone::Accent);
+                                if !inv.hostname.is_empty() {
+                                    widgets::badge(ui, &inv.hostname, Tone::Neutral);
+                                }
+                                widgets::badge(ui, &format!("{} {} found", core::fmt_int(inv.apps.len() as u64), if inv.apps.len() == 1 { "package" } else { "packages" }), Tone::Neutral);
+                            }
+                        });
+                    });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if widgets::button(ui, "Change source", Btn::Ghost, true).clicked() {
                             self.apps.change_source = true;
@@ -419,7 +439,7 @@ impl App {
             });
         } else {
         widgets::card(ui, |ui| {
-            widgets::card_title(ui, "Where is the list of apps?", None);
+            widgets::card_title(ui, Icon::Grid, "Where is the list of apps?", None);
             widgets::segmented(ui, &mut self.apps.src, &[(Src::ThisPc, "This computer"), (Src::Backup, "A backup"), (Src::File, "A saved list")]);
             ui.add_space(6.0);
             match self.apps.src {
@@ -491,7 +511,7 @@ impl App {
         let filter_l = self.apps.filter.to_lowercase();
         let host = if inv.hostname.is_empty() { "the old computer".to_string() } else { inv.hostname.clone() };
         widgets::card(ui, |ui| {
-            widgets::card_title(ui, &format!("Apps on {host}"), Some("A record of what was installed there, for your reference. You don't have to install anything."));
+            widgets::card_title(ui, Icon::Grid, &format!("Apps on {host}"), Some("A record of what was installed there, for your reference. You don't have to install anything."));
             ui.horizontal_wrapped(|ui| {
                 if widgets::button_i(ui, "Save list…", Btn::Primary, true, Some(Icon::Archive)).clicked() {
                     act = Some(Act::SaveMarkdown);
@@ -534,6 +554,8 @@ impl App {
                         let l = &self.apps.listed[i];
                         ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), row_h), Layout::left_to_right(Align::Center), |ui| {
                             if is_head {
+                                let (r, _) = ui.allocate_exact_size(egui::vec2(15.0, 15.0), egui::Sense::hover());
+                                icons::paint(ui.painter(), r, icons::for_apps(&l.category), p.accent, p.card);
                                 ui.label(RichText::new(&l.category).font(theme::font_sb(12.5)).color(p.accent));
                             } else {
                                 ui.add_space(8.0);
@@ -563,7 +585,7 @@ impl App {
         // ---- optional: install somewhere else
         widgets::card(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Install them on another system?").font(theme::font_h(17.0)).color(p.text));
+                widgets::heading(ui, Icon::Download, "Install them on another system?");
                 widgets::badge(ui, "Optional", Tone::Neutral);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if widgets::button(ui, if self.apps.plan_open { "Hide" } else { "Plan an install" }, if self.apps.plan_open { Btn::Ghost } else { Btn::Secondary }, true).clicked() {
@@ -618,7 +640,7 @@ impl App {
         let (same, alt, na, unk) = plan::summary(&self.apps.items);
         let selected = self.apps.items.iter().filter(|i| i.include && i.selected.is_some()).count();
         widgets::card(ui, |ui| {
-            widgets::card_title(ui, "Review the plan", None);
+            widgets::card_title(ui, Icon::Steps, "Review the plan", None);
             ui.horizontal_wrapped(|ui| {
                 widgets::badge_i(ui, Icon::Check, &format!("{same} available"), Tone::Ok);
                 widgets::badge(ui, &format!("{alt} with an alternative"), Tone::Accent);
@@ -639,19 +661,19 @@ impl App {
             });
         });
         let filter = self.apps.filter.to_lowercase();
-        let sections: [(&str, &str, &[PKind]); 3] = [
-            ("Ready to install", "The same app is available for the target system.", &[PKind::Same]),
-            ("Replaced by an alternative", "Not available for the target system. Pick what to use instead.", &[PKind::Alternative]),
-            ("No equivalent yet", "These are left out of the script.", &[PKind::Unavailable]),
+        let sections: [(Icon, &str, &str, &[PKind]); 3] = [
+            (Icon::Check, "Ready to install", "The same app is available for the target system.", &[PKind::Same]),
+            (Icon::Copies, "Replaced by an alternative", "Not available for the target system. Pick what to use instead.", &[PKind::Alternative]),
+            (Icon::X, "No equivalent yet", "These are left out of the script.", &[PKind::Unavailable]),
         ];
         let mut n = 0usize;
-        for (title, sub, kinds) in sections {
+        for (icon, title, sub, kinds) in sections {
             let count = self.apps.items.iter().filter(|i| kinds.contains(&i.kind) && matches_filter(i, &filter)).count();
             if count == 0 {
                 continue;
             }
             widgets::card(ui, |ui| {
-                widgets::card_title(ui, &format!("{title} ({count})"), Some(sub));
+                widgets::card_title(ui, icon, &format!("{title} ({count})"), Some(sub));
                 let mut first = true;
                 for it in self.apps.items.iter_mut().filter(|i| kinds.contains(&i.kind) && matches_filter(i, &filter)) {
                     if !first {
@@ -666,7 +688,7 @@ impl App {
         if unk > 0 && filter.is_empty() {
             widgets::card(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("Not recognised ({unk})")).font(theme::font_h(17.0)).color(p.text));
+                    widgets::heading(ui, Icon::Info, &format!("Not recognised ({unk})"));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if widgets::button(ui, if self.apps.show_unknown { "Hide" } else { "Show" }, Btn::Ghost, true).clicked() {
                             self.apps.show_unknown = !self.apps.show_unknown;
@@ -709,7 +731,7 @@ impl App {
         // ---- 4. script
         let target = self.apps.target();
         widgets::card(ui, |ui| {
-            widgets::card_title(ui, "Install", Some("Carryall writes a script you can read before running it. It never installs anything by itself."));
+            widgets::card_title(ui, Icon::Download, "Install", Some("Carryall writes a script you can read before running it. It never installs anything by itself."));
             widgets::switch_row(ui, "Test run", "The script only simulates installing, to check that everything can be found.", &mut self.apps.dry_run);
             let pv = plan::privileges(&self.apps.items);
             if !pv.is_empty() {

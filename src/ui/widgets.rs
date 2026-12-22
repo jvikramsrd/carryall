@@ -62,9 +62,52 @@ pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
         .inner
 }
 
-pub fn card_title(ui: &mut Ui, title: &str, hint: Option<&str>) {
+/// The small drawing on the first screen: from this computer, protected, to a drive or the cloud.
+pub fn journey(ui: &mut Ui) {
     let p = theme::pal(ui);
-    ui.label(RichText::new(title).font(theme::font_h(17.0)).color(p.text));
+    let (r, _) = ui.allocate_exact_size(vec2(270.0, 76.0), Sense::hover());
+    let (c, paint) = (r.center(), ui.painter());
+    for side in [-1.0, 1.0] {
+        for i in 0..4 {
+            paint.circle_filled(pos2(c.x + side * (49.0 + i as f32 * 9.0), c.y), 1.7, p.border_strong);
+        }
+    }
+    let place = |x: f32, half: f32, icon: Icon, size: f32, fg: Color32, bg: Color32| {
+        let at = pos2(c.x + x, c.y);
+        paint.circle_filled(at, half, bg);
+        icons::paint(paint, Rect::from_center_size(at, vec2(size, size)), icon, fg, bg);
+    };
+    let (blue, blue_soft) = theme::folder_colours(&p, Icon::Doc);
+    let (teal, teal_soft) = theme::folder_colours(&p, Icon::Video);
+    place(-108.0, 26.0, Icon::Monitor, 26.0, blue, blue_soft);
+    place(0.0, 38.0, Icon::ShieldCheck, 38.0, Color32::WHITE, p.accent);
+    place(108.0, 26.0, Icon::Disk, 26.0, teal, teal_soft);
+}
+
+/// A heading with its small picture. The picture only repeats the words, so screen readers get the words alone.
+pub fn heading(ui: &mut Ui, icon: Icon, title: &str) {
+    let p = theme::pal(ui);
+    let line = ui.fonts_mut(|f| f.row_height(&theme::font_h(17.0)));
+    // one piece, so that it lines up with a badge or a button beside it, and a long heading still wraps
+    let text = ui.painter().layout(title.to_string(), theme::font_h(17.0), p.text, (ui.available_width() - 27.0).max(80.0));
+    let (r, resp) = ui.allocate_exact_size(vec2(27.0 + text.size().x, text.size().y), Sense::hover());
+    icons::paint(ui.painter(), Rect::from_center_size(pos2(r.left() + 9.0, r.top() + line / 2.0), vec2(18.0, 18.0)), icon, p.accent, p.card);
+    ui.painter().galley(pos2(r.left() + 27.0, r.top()), text, p.text);
+    resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, title));
+}
+
+/// The coloured square with a picture beside a folder. Grey when the folder is not ticked.
+pub fn folder_tile(ui: &mut Ui, icon: Icon, on: bool) {
+    let p = theme::pal(ui);
+    let (fg, soft) = if on { theme::folder_colours(&p, icon) } else { (p.faint, p.hover) };
+    let (r, _) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::hover());
+    ui.painter().rect_filled(r, rounding(8.0), soft);
+    icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(17.0, 17.0)), icon, fg, soft);
+}
+
+pub fn card_title(ui: &mut Ui, icon: Icon, title: &str, hint: Option<&str>) {
+    let p = theme::pal(ui);
+    heading(ui, icon, title);
     if let Some(h) = hint {
         ui.label(RichText::new(h).size(12.5).color(p.muted));
     }
@@ -72,7 +115,7 @@ pub fn card_title(ui: &mut Ui, title: &str, hint: Option<&str>) {
 }
 
 /// A card for optional things: one line saying what is inside until it is opened.
-pub fn fold(ui: &mut Ui, title: &str, summary: &str, open: &mut bool, add: impl FnOnce(&mut Ui)) {
+pub fn fold(ui: &mut Ui, icon: Icon, title: &str, summary: &str, open: &mut bool, add: impl FnOnce(&mut Ui)) {
     card(ui, |ui| {
         let p = theme::pal(ui);
         ui.horizontal(|ui| {
@@ -80,7 +123,7 @@ pub fn fold(ui: &mut Ui, title: &str, summary: &str, open: &mut bool, add: impl 
             ui.vertical(|ui| {
                 ui.set_max_width(text_w);
                 ui.spacing_mut().item_spacing.y = 1.0;
-                ui.label(RichText::new(title).font(theme::font_h(17.0)).color(p.text));
+                heading(ui, icon, title);
                 ui.label(RichText::new(summary).size(12.5).color(p.muted));
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
