@@ -59,3 +59,26 @@ fn attach_console() {
         AttachConsole(u32::MAX); // ATTACH_PARENT_PROCESS
     }
 }
+
+/// Carryall's own licence and those of the libraries inside it. They are part of the program, because the Windows
+/// program and the static one are single files with nothing beside them.
+pub fn licenses() -> &'static str {
+    concat!(
+        "Carryall is free software under the GNU General Public License, version 3 or any later version.\n",
+        "Source code: https://github.com/jvikramsrd/carryall\n\n",
+        include_str!("../LICENSE"),
+        "\n\n",
+        include_str!("../THIRD-PARTY-LICENSES.txt")
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_program_carries_every_licence_it_needs() {
+        let t = super::licenses();
+        for want in ["GNU GENERAL PUBLIC LICENSE", "Mozilla Public License", "Apache License", "SIL OPEN FONT LICENSE", "option-ext"] {
+            assert!(t.contains(want), "{want} is missing");
+        }
+    }
+}

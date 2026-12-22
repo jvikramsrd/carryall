@@ -20,6 +20,7 @@ jobs:
           toolchain: stable
       - run: cargo install cargo-audit --locked
       - run: cargo audit
+      - run: python3 packaging/third-party-licenses.py --check
 
   build:
     strategy:
@@ -107,6 +108,8 @@ jobs:
   distros:
     needs: static-cli
     runs-on: ubuntu-latest
+    # a package mirror that hangs would otherwise keep a run open for six hours
+    timeout-minutes: 40
     # Alpine (busybox) has not been run yet, so it is allowed to fail until it has.
     continue-on-error: ${{ matrix.image == 'alpine:latest' }}
     strategy:

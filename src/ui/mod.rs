@@ -143,6 +143,7 @@ pub struct App {
     history: history::State,
     pending_go: Option<Page>,
     shortcuts_open: bool,
+    licenses_open: bool,
     demo: Option<demo::Demo>,
     selftest: Option<demo::SelfTest>,
 }
@@ -191,6 +192,7 @@ impl App {
             history: history::State::default(),
             pending_go: None,
             shortcuts_open: false,
+            licenses_open: false,
             demo,
             selftest: demo::SelfTest::from_env(),
         };
@@ -785,6 +787,38 @@ impl App {
         }
     }
 
+    fn licenses_modal(&mut self, ctx: &Context) {
+        if !self.licenses_open {
+            return;
+        }
+        static LINES: std::sync::LazyLock<Vec<&str>> = std::sync::LazyLock::new(|| crate::licenses().lines().collect());
+        let p = theme::pal_ctx(ctx);
+        let screen = ctx.content_rect();
+        let m = egui::Modal::new(Id::unique("licenses")).show(ctx, |ui| {
+            Frame::new().inner_margin(Margin::same(10)).show(ui, |ui| {
+                ui.set_width((screen.width() - 80.0).clamp(240.0, 720.0));
+                ui.label(RichText::new("Licences").font(theme::font_h(19.0)).color(p.text));
+                ui.label(RichText::new("Carryall's own licence first, then the libraries inside it.").color(p.muted));
+                ui.add_space(6.0);
+                let row = ui.fonts_mut(|f| f.row_height(&egui::FontId::monospace(12.0)));
+                egui::ScrollArea::both().max_height((screen.height() - 220.0).max(120.0)).auto_shrink([false, false]).show_rows(ui, row, LINES.len(), |ui, range| {
+                    for l in &LINES[range] {
+                        ui.add(egui::Label::new(RichText::new(*l).monospace().size(12.0).color(p.text)).extend());
+                    }
+                });
+                ui.add_space(8.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if widgets::button(ui, "Close", Btn::Primary, true).clicked() {
+                        ui.close();
+                    }
+                });
+            });
+        });
+        if m.should_close() {
+            self.licenses_open = false;
+        }
+    }
+
     fn drop_overlay(&self, ctx: &Context) {
         let hovering = ctx.input(|i| !i.raw.hovered_files.is_empty());
         let t = ctx.animate_bool_with_time(Id::unique("drop_t"), hovering, 0.15);
@@ -877,6 +911,7 @@ impl eframe::App for App {
         self.job_modal(&ctx);
         self.preview_modal(&ctx);
         self.shortcuts_modal(&ctx);
+        self.licenses_modal(&ctx);
         self.drop_overlay(&ctx);
         self.toasts_ui(&ctx);
         self.demo_tick(&ctx);

@@ -507,6 +507,9 @@ impl App {
             if widgets::button_i(ui, "Keyboard shortcuts", Btn::Secondary, true, Some(Icon::Keyboard)).clicked() {
                 shortcuts = true;
             }
+            if widgets::button_i(ui, "Licences", Btn::Secondary, true, Some(Icon::Archive)).clicked() {
+                self.licenses_open = true;
+            }
         });
 
         if let Some((t, m)) = toast {

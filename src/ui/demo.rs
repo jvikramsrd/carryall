@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::time::{Duration, Instant};
 
-const STAGES: [&str; 14] = ["01-home", "02-backup", "03-progress", "04-restore", "05-apps", "06-apps-install", "07-history", "08-settings", "09-home-dark", "10-restore-incremental", "11-restore-files", "12-restore-preview", "13-clean-up", "14-safe-copies"];
+const STAGES: [&str; 15] = ["01-home", "02-backup", "03-progress", "04-restore", "05-apps", "06-apps-install", "07-history", "08-settings", "09-home-dark", "10-restore-incremental", "11-restore-files", "12-restore-preview", "13-clean-up", "14-safe-copies", "15-licences"];
 
 pub struct Demo {
     dir: PathBuf,
@@ -39,6 +39,7 @@ impl App {
         let now = now_unix();
         self.result = None;
         self.running = None;
+        self.licenses_open = stage == 14;
         self.restore = super::restore::State::new(&self.settings);
         // Pages with more to show get a taller window so nothing important is below the fold.
         let mut size = egui::vec2(1100.0, match stage { 0 | 8 => 960.0, 1 => 1560.0, 13 => 1180.0, 3 => 1320.0, 4 | 5 => 980.0, 7 => 1760.0, 9 => 1100.0, 10 => 1000.0, 12 => 900.0, _ => 740.0 });
