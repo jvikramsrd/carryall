@@ -1,4 +1,4 @@
-# Maintainer: Carryall contributors <https://github.com/jvikramsrd/carryall>
+# Maintainer: Jyothi Vikrama Simha Reddy Dirisinapu <https://github.com/jvikramsrd/carryall>
 #
 # Builds Carryall from the repository checkout this file lives in (no download), for Arch Linux and
 # Arch-based systems such as Omarchy, Manjaro and EndeavourOS:
@@ -13,7 +13,7 @@ pkgrel=1
 pkgdesc='Carry your files and your app list between Windows and Linux: backup, restore, optional encryption'
 arch=('x86_64')
 url='https://github.com/jvikramsrd/carryall'
-license=('MIT')
+license=('GPL-3.0-or-later')
 # The window toolkit loads these at run time; they are small and already present on any graphical Arch system.
 depends=('glibc' 'gcc-libs' 'libxkbcommon' 'wayland' 'libglvnd')
 makedepends=('cargo')

@@ -52,7 +52,7 @@ sudo rpm --import carryall-signing-key.asc     # then dnf and zypper check the p
 it has a good reputation, and that the expensive EV certificates no longer skip this. What signing changes is that the
 reputation can carry over from one version to the next.
 
-The workflow is prepared for SignPath, as it is free and fits this project (MIT licence, public source, built by GitHub):
+The workflow is prepared for SignPath, as it is free and fits this project (GPL licence, public source, built by GitHub):
 
 1. Publish a release first: SignPath asks for a project that is already released. Turn on two-factor sign-in on GitHub.
 2. Apply at [signpath.org](https://signpath.org/). You accept their terms yourself.

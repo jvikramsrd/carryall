@@ -12,7 +12,7 @@ fn main() {
         .set("ProductName", "Carryall")
         .set("FileDescription", "Carryall")
         .set("OriginalFilename", "carryall.exe")
-        .set("LegalCopyright", "MIT licence");
+        .set("LegalCopyright", "Copyright (C) 2026 Jyothi Vikrama Simha Reddy Dirisinapu. GPL-3.0-or-later");
     if let Err(e) = r.compile() {
         // a computer without the resource compiler still gets a working program; a release must not go out without it
         assert!(std::env::var_os("CARRYALL_RELEASE").is_none(), "the Windows icon and version could not be added: {e}");

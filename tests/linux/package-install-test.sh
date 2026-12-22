@@ -13,6 +13,8 @@ pass=0
 fail=0
 ok() { echo "PASS: $*"; pass=$((pass + 1)); }
 bad() { echo "FAIL: $*"; fail=$((fail + 1)); }
+# not cmp: small container images do not have it
+sum() { sha256sum <"$1" 2>/dev/null; }
 check() { desc=$1; shift; if "$@" >/tmp/pkgtest.out 2>&1; then ok "$desc"; else bad "$desc"; sed 's/^/    | /' /tmp/pkgtest.out | tail -n 15; fi; }
 
 [ "$(id -u)" = 0 ] || { echo "run as root"; exit 2; }
@@ -58,7 +60,9 @@ fi
 if [ "$KIND" = pacman ]; then
   out=$(pacman -Qkk carryall 2>&1); case "$out" in *" 0 altered files"*) ok "pacman -Qkk: installed files match the package" ;; *) bad "pacman -Qkk reported problems: $out" ;; esac
 elif [ "$KIND" = deb ]; then
-  out=$(dpkg -V carryall 2>&1); [ -z "$out" ] && ok "dpkg -V: installed files match the package" || { bad "dpkg -V reported changes"; echo "$out" | head; }
+  # container images of Ubuntu are set up to leave documentation out of every package
+  out=$(dpkg -V carryall 2>&1); grep -rqs '^path-exclude=/usr/share/doc' /etc/dpkg/dpkg.cfg.d && out=$(echo "$out" | grep -v '^missing  *\(c \)\?/usr/share/doc/')
+  [ -z "$out" ] && ok "dpkg -V: installed files match the package" || { bad "dpkg -V reported changes"; echo "$out" | head; }
 else
   out=$(rpm -V carryall 2>&1); [ -z "$out" ] && ok "rpm -V: installed files match the package" || { bad "rpm -V reported changes"; echo "$out" | head; }
 fi
@@ -74,7 +78,7 @@ check "carryall apps managers lists this distro's package manager" sh -c "carrya
 check "carryall backup (encrypted)" carryall backup "$T/b.tar.zst.enc" "$T/Docs" --no-apps
 check "carryall verify" carryall verify "$T/b.tar.zst.enc"
 check "carryall restore" carryall restore "$T/b.tar.zst.enc" "$T/out"
-if [ "$(cat "$T/Docs/a.txt")" = "$(cat "$T/out/Docs/a.txt" 2>/dev/null)" ] && cmp -s "$T/Docs/sub dir/random.bin" "$T/out/Docs/sub dir/random.bin"; then ok "restored files are identical"; else bad "restored files differ"; fi
+if [ "$(cat "$T/Docs/a.txt")" = "$(cat "$T/out/Docs/a.txt" 2>/dev/null)" ] && [ "$(sum "$T/Docs/sub dir/random.bin")" = "$(sum "$T/out/Docs/sub dir/random.bin")" ]; then ok "restored files are identical"; else bad "restored files differ"; fi
 if CARRYALL_PASSWORD="wrong" carryall verify "$T/b.tar.zst.enc" >/dev/null 2>&1; then bad "wrong password was accepted"; else ok "wrong password rejected"; fi
 unset CARRYALL_PASSWORD
 
