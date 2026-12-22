@@ -137,6 +137,8 @@ pub enum Command {
     Info { archive: PathBuf },
     /// Steps that usually follow a restore on this computer. Carryall never runs them: you read and run each one.
     Checklist,
+    /// Carryall's licence, and those of the libraries inside it
+    Licenses,
     /// Installed apps and moving them between systems
     #[command(subcommand)]
     Apps(AppsCmd),
@@ -704,6 +706,11 @@ pub fn run(cli: Cli) -> Result<()> {
                     println!("  {:<44} {}", printable(&s.parent.name), if s.found.is_some() { "found next to this backup" } else { "NOT FOUND next to this backup" });
                 }
             }
+        }
+        Command::Licenses => {
+            use std::io::Write;
+            // someone who pipes this into "head" is no error
+            let _ = std::io::stdout().write_all(crate::licenses().as_bytes());
         }
         Command::Checklist => print!("{}", crate::device::text(crate::device::this_computer())),
         Command::Apps(a) => apps_cmd(a)?,

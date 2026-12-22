@@ -48,6 +48,7 @@ install -Dm644 %{_sourcedir}/carryall.png %{buildroot}%{_datadir}/icons/hicolor/
 install -Dm644 %{_sourcedir}/carryall.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/carryall.svg
 install -Dm644 %{_sourcedir}/README.md %{buildroot}%{_docdir}/%{name}/README.md
 install -Dm644 %{_sourcedir}/LICENSE %{buildroot}%{_licensedir}/%{name}/LICENSE
+install -Dm644 %{_sourcedir}/THIRD-PARTY-LICENSES.txt %{buildroot}%{_licensedir}/%{name}/THIRD-PARTY-LICENSES.txt
 
 %files
 %{_bindir}/carryall
@@ -56,6 +57,7 @@ install -Dm644 %{_sourcedir}/LICENSE %{buildroot}%{_licensedir}/%{name}/LICENSE
 %{_datadir}/icons/hicolor/scalable/apps/carryall.svg
 %doc %{_docdir}/%{name}/README.md
 %license %{_licensedir}/%{name}/LICENSE
+%license %{_licensedir}/%{name}/THIRD-PARTY-LICENSES.txt
 
 %changelog
 * Tue Dec 22 2026 Jyothi Vikrama Simha Reddy Dirisinapu <169219183+jvikramsrd@users.noreply.github.com> - 0.1.4-1

@@ -13,7 +13,7 @@ TOP=$(mktemp -d)
 trap 'rm -rf "$TOP"' EXIT
 mkdir -p "$TOP/SOURCES" "$TOP/SPECS" "$TOP/BUILD" "$TOP/RPMS" "$TOP/SRPMS" "$TOP/BUILDROOT"
 cp "$BIN" "$TOP/SOURCES/carryall"
-cp "$ROOT/packaging/linux/carryall.desktop" "$ROOT/packaging/linux/carryall.png" "$ROOT/packaging/linux/carryall.svg" "$ROOT/README.md" "$ROOT/LICENSE" "$TOP/SOURCES/"
+cp "$ROOT/packaging/linux/carryall.desktop" "$ROOT/packaging/linux/carryall.png" "$ROOT/packaging/linux/carryall.svg" "$ROOT/README.md" "$ROOT/LICENSE" "$ROOT/THIRD-PARTY-LICENSES.txt" "$TOP/SOURCES/"
 rpmbuild -bb --quiet --define "_topdir $TOP" --define "pkgversion $VERSION" --define "_buildhost localhost" "$HERE/carryall.spec"
 mkdir -p "$OUT"
 cp "$TOP"/RPMS/x86_64/*.rpm "$OUT/"

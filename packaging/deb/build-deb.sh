@@ -20,6 +20,7 @@ install -Dm644 "$ROOT/packaging/linux/carryall.png" "$PKG/usr/share/icons/hicolo
 install -Dm644 "$ROOT/packaging/linux/carryall.svg" "$PKG/usr/share/icons/hicolor/scalable/apps/carryall.svg"
 install -Dm644 "$ROOT/README.md" "$PKG/usr/share/doc/carryall/README.md"
 install -Dm644 "$ROOT/LICENSE" "$PKG/usr/share/doc/carryall/copyright"
+install -Dm644 "$ROOT/THIRD-PARTY-LICENSES.txt" "$PKG/usr/share/doc/carryall/THIRD-PARTY-LICENSES.txt"
 SIZE=$(du -sk "$PKG" | cut -f1)
 
 mkdir -p "$PKG/DEBIAN"

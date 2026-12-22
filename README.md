@@ -402,6 +402,7 @@ carryall restore ARCHIVE DEST [--standard] [--only LABEL] [--conflict overwrite|
 carryall list    ARCHIVE [--find TEXT]        # every file in a backup
 carryall verify  ARCHIVE [--base FOLDER]
 carryall info    ARCHIVE                      # what is inside: folders, size, source OS, app list, earlier backups needed
+carryall licenses                             # Carryall's licence and those of the libraries inside it
 carryall checklist                            # steps that usually follow a restore on this computer (Carryall never runs them)
 
 carryall auto-backup --dir BACKUPS [--name NAME] [--no-incremental] [--full-every N] DIR [DIR…]     # one automatic backup (what a schedule runs)
@@ -763,3 +764,7 @@ Carryall is free software under the GNU General Public License, version 3 or (at
 the same licence and keep the copyright notices. It comes with no warranty.
 
 Version 0.1.4 and earlier were released under the MIT licence, and those versions stay under it.
+
+The libraries inside Carryall keep their own licences: see [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt),
+`carryall licenses`, or **Settings → About → Licences**. After changing dependencies, run
+`python3 packaging/third-party-licenses.py`.

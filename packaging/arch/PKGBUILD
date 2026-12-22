@@ -60,4 +60,5 @@ package() {
   install -Dm644 packaging/linux/carryall.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/carryall.svg"
   install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 THIRD-PARTY-LICENSES.txt "$pkgdir/usr/share/licenses/$pkgname/THIRD-PARTY-LICENSES.txt"
 }
