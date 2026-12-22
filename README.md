@@ -103,8 +103,8 @@ cargo build --release --no-default-features --target x86_64-unknown-linux-musl
 support, for example AlmaLinux 9, which has glibc 2.34):
 
 ```sh
-packaging/deb/build-deb.sh target/release/carryall dist 0.1.3     # needs dpkg-deb
-packaging/rpm/build-rpm.sh target/release/carryall dist 0.1.3     # needs rpmbuild
+packaging/deb/build-deb.sh target/release/carryall dist 0.1.4     # needs dpkg-deb
+packaging/rpm/build-rpm.sh target/release/carryall dist 0.1.4     # needs rpmbuild
 ```
 
 ## Moving to another system, step by step
@@ -503,7 +503,7 @@ containers (Debian, Ubuntu, Fedora, AlmaLinux, Arch, openSUSE Tumbleweed and Alp
 
 ### What has been run
 
-**On `main` after 0.1.3** (22 December 2026, on a Fedora 45 laptop, everything in throwaway containers):
+**For 0.1.4** (22 December 2026, on a Fedora 45 laptop, everything in throwaway containers):
 
 - `distro-test.sh`, no failures: Debian 13 (38 checks), Ubuntu 24.04 (38), Fedora 45 (37), AlmaLinux 9 (39), Arch (38),
   Manjaro (38), openSUSE Tumbleweed (38) and Leap 15.6 (38), Alpine (37) and Void (38). On Gentoo only the package

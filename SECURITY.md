@@ -22,7 +22,7 @@ restore stops at the first unsafe one, and there is a regression test for each w
 on 0.1.1 or later, do not restore archives you did not make yourself.** v0.1.0 archives you made yourself are not
 affected and restore with later versions (they cannot be used as the base of an incremental backup).
 
-### Fixed on `main`, after 0.1.3
+### Fixed in 0.1.4
 
 - **An unencrypted archive could put files in `~/.ssh` and similar places.** Restoring to "this computer's own folders"
   (`--standard`) trusted the folder names for keys, so a crafted archive could add a file that was not there yet, such
