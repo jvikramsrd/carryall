@@ -4,7 +4,7 @@
 %global _build_id_links none
 
 Name:           carryall
-Version:        %{?pkgversion}%{!?pkgversion:0.1.3}
+Version:        %{?pkgversion}%{!?pkgversion:0.1.4}
 Release:        1%{?dist}
 Summary:        Carry your files and app list between Windows and Linux
 License:        MIT
@@ -58,6 +58,10 @@ install -Dm644 %{_sourcedir}/LICENSE %{buildroot}%{_licensedir}/%{name}/LICENSE
 %license %{_licensedir}/%{name}/LICENSE
 
 %changelog
+* Tue Dec 22 2026 Jyothi Vikrama Simha Reddy Dirisinapu <169219183+jvikramsrd@users.noreply.github.com> - 0.1.4-1
+- Safe copies on other drives and online, with the 3-2-1 rule on the Home page; drives are detected
+- Restore single files, preview a restore, remove old backups, text size setting
+- Security fixes, see SECURITY.md
 * Mon Dec 21 2026 Jyothi Vikrama Simha Reddy Dirisinapu <169219183+jvikramsrd@users.noreply.github.com> - 0.1.3-1
 - Back up keys and app data (SSH, GPG, Claude and more), encrypted only
 - Sage green theme, new headings, start screen on first launch, buttons always in reach
