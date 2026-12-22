@@ -1559,6 +1559,7 @@
     "dnf": "putty",
     "pacman": "putty",
     "zypper": "putty",
+    "flatpak": "uk.org.greenend.chiark.sgtatham.putty",
     "nix": "putty",
     "portage": "net-misc/putty",
     "brew": "putty"
@@ -1846,10 +1847,12 @@
     "zypper": "syncthing",
     "apk": "syncthing",
     "xbps": "syncthing",
+    "flatpak": "com.github.zocker_160.SyncThingy",
     "nix": "syncthing",
     "portage": "net-p2p/syncthing",
     "brew": "syncthing"
    },
+   "note": "Where the system has no Syncthing package, SyncThingy is offered: the same Syncthing with a tray icon, as a Flatpak.",
    "licence": "Its identity and keys are in its config folder, which is not backed up here: a new install is a new device."
   },
   {

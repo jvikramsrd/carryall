@@ -838,7 +838,7 @@ fn script_sh(items: &[PlanItem], target: &Target, opts: &ScriptOpts) -> String {
                 if opts.dry_run {
                     s.push_str("    echo 'Dry run: the EPEL repository would be enabled first, so apps that only EPEL provides may be reported as failed';;\n");
                 } else {
-                    s.push_str("    if ! rpm -q epel-release >/dev/null 2>&1; then echo '==> Enabling the EPEL repository'; $SUDO dnf install -y epel-release; command -v crb >/dev/null 2>&1 && $SUDO crb enable; fi;;\n");
+                    s.push_str("    if ! rpm -q --whatprovides epel-release >/dev/null 2>&1; then\n      echo '==> Enabling the EPEL repository'; $SUDO dnf install -y epel-release\n      # EPEL needs the CodeReady Builder repository; Oracle Linux has its own name for it\n      if command -v crb >/dev/null 2>&1; then $SUDO crb enable\n      elif [ \"$(. /etc/os-release; echo \"$ID\")\" = ol ]; then $SUDO dnf install -y dnf-plugins-core; $SUDO dnf config-manager --set-enabled \"ol$(rpm -E %rhel)_codeready_builder\"; fi\n    fi;;\n");
                 }
                 s.push_str("esac\n");
             }
@@ -1436,7 +1436,7 @@ mod tests {
         let t = preset_target("dnf").unwrap();
         let items = build_plan(&windows_inv(), &t, None);
         let real = script(&items, &t, &ScriptOpts::default());
-        assert!(real.contains("almalinux|rocky|centos|ol") && real.contains("dnf install -y epel-release"), "{real}");
+        assert!(real.contains("almalinux|rocky|centos|ol") && real.contains("dnf install -y epel-release") && real.contains("_codeready_builder"), "{real}");
         let dry = script(&items, &t, &ScriptOpts { dry_run: true, refresh: true, ..Default::default() });
         assert!(!dry.contains("dnf install -y epel-release"), "a dry run must not enable repositories");
         let w = preset_target("windows").unwrap();

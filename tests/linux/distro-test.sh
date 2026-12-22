@@ -34,7 +34,7 @@ check() {
 case "$ID" in
   debian|ubuntu|linuxmint|pop|kali) MGR=apt ;;
   fedora|rhel|almalinux|rocky|centos|ol) MGR=dnf ;;
-  arch|manjaro|endeavouros) MGR=pacman ;;
+  arch|manjaro|endeavouros|cachyos) MGR=pacman ;;
   opensuse*|sles|suse) MGR=zypper ;;
   alpine) MGR=apk ;;
   void) MGR=xbps ;;
@@ -103,7 +103,8 @@ if grep -q "^  $MGR " "$WORK/managers.txt"; then ok "apps managers detects $MGR"
 check "refresh package index" refresh
 # RHEL-compatible distributions need EPEL for most desktop apps; the generated script enables it too.
 case "$ID" in
-  almalinux|rocky|centos|ol) check "enable EPEL (as the generated script does)" sh -c 'dnf install -y -q epel-release && { command -v crb >/dev/null 2>&1 && crb enable; true; }' ;;
+  almalinux|rocky|centos|ol) check "enable EPEL (as the generated script does)" sh -c 'dnf install -y -q epel-release && { command -v crb >/dev/null 2>&1 && crb enable; true; }'
+    [ "$ID" != ol ] || check "turn on CodeReady Builder (as the generated script does)" sh -c 'dnf install -y -q dnf-plugins-core && dnf config-manager --set-enabled "ol$(rpm -E %rhel)_codeready_builder"' ;;
 esac
 check "install git jq tree natively" install_native git jq tree
 # Already-installed packages keep their "installed as a dependency" flag; mark ours as the user's choice.

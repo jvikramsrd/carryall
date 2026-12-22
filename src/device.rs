@@ -127,7 +127,7 @@ pub fn detect() -> Profile {
         has_flatpak: !windows && on_path("flatpak"),
         has_flathub: !windows && (has_flathub(&text("/var/lib/flatpak/repo/config")) || dirs::data_dir().is_some_and(|h| has_flathub(&fs::read_to_string(h.join("flatpak/repo/config")).unwrap_or_default()))),
         has_rpmfusion: there("/etc/yum.repos.d/rpmfusion-free.repo"),
-        has_epel: there("/etc/yum.repos.d/epel.repo"),
+        has_epel: there("/etc/yum.repos.d/epel.repo") || fs::read_dir("/etc/yum.repos.d").is_ok_and(|d| d.flatten().any(|f| f.file_name().to_string_lossy().starts_with("oracle-epel"))),
         has_aur_helper: !windows && (on_path("yay") || on_path("paru")),
         has_multilib: has_multilib(&text("/etc/pacman.conf")),
         nvidia_works: linux_hardware && there("/proc/driver/nvidia/version"),
@@ -442,7 +442,12 @@ fn linux_steps(p: &Profile) -> Vec<Step> {
             if p.distro_id == "rhel" { "Red Hat Enterprise Linux carries far fewer apps than Fedora. EPEL adds many of them; on RHEL the CodeReady Builder repository has to be on first, as the guide shows." } else { "This distro carries far fewer apps than Fedora. EPEL is the standard extra repository, and it needs the CRB repository, which this also turns on." },
         )
         .see("https://docs.fedoraproject.org/en-US/epel/getting-started/");
-        s.push(if p.distro_id == "rhel" { step } else { step.run("sudo dnf install epel-release && sudo crb enable").modifies() });
+        s.push(match p.distro_id.as_str() {
+            "rhel" => step,
+            // Oracle Linux has its own name for CRB
+            "ol" => step.run("sudo dnf install epel-release dnf-plugins-core && sudo dnf config-manager --set-enabled \"ol$(rpm -E %rhel)_codeready_builder\"").modifies(),
+            _ => step.run("sudo dnf install epel-release && sudo crb enable").modifies(),
+        });
     }
     // Omarchy comes with yay, multilib and the build tools
     if p.family == Family::Pacman && !p.omarchy {
@@ -761,6 +766,7 @@ mod tests {
         has(linux("opensuse-leap", Family::Zypper), "sudo zypper refresh && sudo zypper update");
         has(linux("opensuse-tumbleweed", Family::Zypper), "sudo zypper dup");
         has(linux("almalinux", Family::Dnf), "sudo dnf install epel-release && sudo crb enable");
+        has(linux("ol", Family::Dnf), "sudo dnf install epel-release dnf-plugins-core && sudo dnf config-manager --set-enabled \"ol$(rpm -E %rhel)_codeready_builder\"");
         has(linux("alpine", Family::Other), "doas apk add flatpak");
         has(linux("nixos", Family::Other), "sudo nixos-rebuild switch --upgrade");
         has(Profile { nvidia: true, ubuntu_based: true, ..linux("linuxmint", Family::Apt) }, "sudo ubuntu-drivers install");
