@@ -25,6 +25,8 @@ Recommends:     libXcursor.so.1()(64bit)
 Recommends:     libXi.so.6()(64bit)
 Recommends:     libXrandr.so.2()(64bit)
 Suggests:       zenity
+Suggests:       /usr/bin/secret-tool
+Suggests:       rclone
 
 %description
 Carryall backs up your files and the list of apps you use into one portable

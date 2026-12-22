@@ -27,6 +27,8 @@ optdepends=(
   'libxi: X11 sessions'
   'libxrandr: X11 sessions'
   'libxkbcommon-x11: X11 sessions'
+  'libsecret: keep backup passwords in the desktop keyring'
+  'rclone: copy encrypted backups to another place'
   'yay: install AUR apps from an app plan'
 )
 # Rust links the C pieces itself; makepkg's link-time optimisation flags are for C programs.

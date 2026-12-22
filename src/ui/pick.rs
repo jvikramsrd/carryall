@@ -124,7 +124,7 @@ impl ArchivePick {
             widgets::card_title(ui, title, Some(hint));
             ui.horizontal(|ui| {
                 let label = self.path.as_ref().map(|p| util::short_path(p)).unwrap_or_else(|| "No file chosen. Pick one or drop it here.".into());
-                ui.label(RichText::new(util::truncate_start(&label, 70)).color(if self.path.is_some() { p.text } else { p.muted }));
+                ui.label(RichText::new(widgets::fit_path(ui, &label, 155.0)).color(if self.path.is_some() { p.text } else { p.muted }));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if widgets::button_i(ui, "Choose file…", Btn::Secondary, true, Some(Icon::Folder)).clicked() {
                         if let Some(f) = rfd::FileDialog::new().add_filter("Carryall archive", &["zst", "enc"]).add_filter("All files", &["*"]).pick_file() {

@@ -3,7 +3,7 @@
 
 use super::icons::{self, Icon};
 use super::theme::{self, Pal};
-use eframe::egui::{self, Align, Color32, CornerRadius, CursorIcon, Frame, Layout, Margin, Rect, Response, RichText, Sense, Shadow, Stroke, StrokeKind, Ui, pos2, vec2};
+use eframe::egui::{self, Align, Color32, CornerRadius, CursorIcon, Frame, Layout, Margin, Rect, Response, RichText, Sense, Shadow, Stroke, StrokeKind, Ui, WidgetInfo, Role, pos2, vec2};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tone {
@@ -36,7 +36,7 @@ fn rounding(r: f32) -> CornerRadius {
     CornerRadius::same(r.round().clamp(0.0, 255.0) as u8)
 }
 
-fn focus_ring(ui: &Ui, rect: Rect, radius: f32, resp: &Response) {
+pub fn focus_ring(ui: &Ui, rect: Rect, radius: f32, resp: &Response) {
     if resp.has_focus() {
         let p = theme::pal(ui);
         ui.painter().rect_stroke(rect.expand(2.0), rounding(radius + 2.0), Stroke::new(2.0, p.accent.gamma_multiply(0.65)), StrokeKind::Outside);
@@ -52,8 +52,8 @@ pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     Frame::new()
         .fill(p.card)
         .stroke(Stroke::new(1.0, p.border))
-        .corner_radius(rounding(12.0))
-        .inner_margin(Margin::same(18))
+        .corner_radius(rounding(14.0))
+        .inner_margin(Margin::same(20))
         .shadow(Shadow { offset: [0, 1], blur: 3, spread: 0, color: Color32::from_black_alpha(if p.dark { 70 } else { 10 }) })
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -84,7 +84,7 @@ pub fn fold(ui: &mut Ui, title: &str, summary: &str, open: &mut bool, add: impl 
                 ui.label(RichText::new(summary).size(12.5).color(p.muted));
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if button(ui, if *open { "Hide" } else { "Show" }, Btn::Secondary, true).clicked() {
+                if button_i(ui, if *open { "Hide" } else { "Show" }, Btn::Ghost, true, Some(if *open { Icon::ChevronDown } else { Icon::ChevronRight })).clicked() {
                     *open = !*open;
                 }
             });
@@ -99,7 +99,7 @@ pub fn fold(ui: &mut Ui, title: &str, summary: &str, open: &mut bool, add: impl 
 
 pub fn page_header(ui: &mut Ui, title: &str, subtitle: &str) {
     let p = theme::pal(ui);
-    ui.label(RichText::new(title).font(theme::font_h(31.0)).color(p.text));
+    ui.label(RichText::new(title).font(theme::font_h(28.0)).color(p.text));
     ui.label(RichText::new(subtitle).size(14.0).color(p.muted));
     ui.add_space(14.0);
 }
@@ -122,8 +122,8 @@ pub fn banner<R>(ui: &mut Ui, t: Tone, icon: Icon, title: &str, text: &str, acti
     let (fg, soft) = tone(p, t);
     Frame::new()
         .fill(soft)
-        .stroke(Stroke::new(1.0, fg.gamma_multiply(0.45)))
-        .corner_radius(rounding(10.0))
+        .stroke(Stroke::new(1.0, fg.gamma_multiply(0.22)))
+        .corner_radius(rounding(14.0))
         .inner_margin(Margin::same(14))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -142,6 +142,38 @@ pub fn banner<R>(ui: &mut Ui, t: Tone, icon: Icon, title: &str, text: &str, acti
             .inner
         })
         .inner
+}
+
+/// The one big statement of the Home page: an icon, what is true now, and what to do about it on the right.
+pub fn hero(ui: &mut Ui, t: Tone, icon: Icon, title: &str, text: &str, actions: impl FnOnce(&mut Ui)) {
+    let p = theme::pal(ui);
+    let (fg, soft) = tone(p, t);
+    card(ui, |ui| {
+        let wide = ui.available_width() > 620.0;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 16.0;
+            let (r, _) = ui.allocate_exact_size(vec2(56.0, 56.0), Sense::hover());
+            ui.painter().circle_filled(r.center(), 28.0, soft);
+            icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(28.0, 28.0)), icon, fg, soft);
+            ui.vertical(|ui| {
+                ui.set_max_width((ui.available_width() - if wide { 270.0 } else { 0.0 }).max(160.0));
+                ui.spacing_mut().item_spacing.y = 3.0;
+                ui.add_space(4.0);
+                ui.label(RichText::new(title).font(theme::font_h(20.0)).color(p.text));
+                ui.label(RichText::new(text).color(p.muted));
+                if !wide {
+                    ui.add_space(8.0);
+                }
+            });
+        });
+        if wide {
+            let r = ui.min_rect();
+            let area = Rect::from_min_max(pos2(r.right() - 270.0, r.top()), r.right_bottom());
+            ui.scope_builder(egui::UiBuilder::new().max_rect(area).layout(Layout::right_to_left(Align::Center)), actions);
+        } else {
+            ui.horizontal(actions);
+        }
+    });
 }
 
 pub fn empty_state(ui: &mut Ui, icon: Icon, title: &str, text: &str) {
@@ -169,12 +201,18 @@ pub fn stat_card(ui: &mut Ui, icon: Icon, label: &str, value: &str, sub: &str, t
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
                 ui.label(RichText::new(label).size(12.5).color(p.muted));
-                ui.label(RichText::new(value).font(theme::font_sb(19.0)).color(p.text));
+                let size = if ui.available_width() < 130.0 { 15.0 } else { 19.0 };
+                ui.label(RichText::new(value).font(theme::font_sb(size)).color(p.text));
             });
         });
         ui.add_space(2.0);
-        ui.label(RichText::new(sub).size(12.5).color(p.muted));
+        ui.vertical(|ui| ui.label(RichText::new(sub).size(12.5).color(p.muted)));
     });
+}
+
+/// The end of a path, as much as fits when `reserve` points are kept free for what stands to its right.
+pub fn fit_path(ui: &Ui, s: &str, reserve: f32) -> String {
+    super::util::truncate_start(s, (((ui.available_width() - reserve) / 7.8) as usize).clamp(12, 80))
 }
 
 // ---------------------------------------------------------------------------
@@ -235,6 +273,7 @@ fn button_sized(ui: &mut Ui, label: &str, kind: Btn, enabled: bool, icon: Option
     }
     painter.galley(pos2(x, rect.center().y - galley.size().y / 2.0), galley, fg);
     focus_ring(ui, rect, 9.0, &resp);
+    named(&resp, Role::Button, enabled, label);
     if enabled { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp }
 }
 
@@ -246,6 +285,7 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, tip: &str) -> Response {
     ui.painter().rect_filled(rect, rounding(8.0), bg);
     icons::paint(ui.painter(), Rect::from_center_size(rect.center(), vec2(18.0, 18.0)), icon, p.muted.lerp_to_gamma(p.text, hov), bg);
     focus_ring(ui, rect, 8.0, &resp);
+    named(&resp, Role::Button, true, tip);
     resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tip)
 }
 
@@ -286,10 +326,72 @@ pub fn switch_row(ui: &mut Ui, label: &str, hint: &str, on: &mut bool) -> bool {
             }
         });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            changed = toggle(ui, on).changed();
+            let r = toggle(ui, on);
+            ticked(&r, *on, label);
+            changed = r.changed();
         });
     });
     changed
+}
+
+/// One of several things to choose from, with an icon, a name and a line about it. True when it was clicked.
+pub fn radio_row(ui: &mut Ui, on: bool, enabled: bool, icon: Icon, title: &str, text: &str) -> bool {
+    let p = theme::pal(ui);
+    let w = ui.available_width();
+    let small = |s: &str| ui.painter().layout(s.to_string(), theme::font(12.5), p.muted, (w - 92.0).max(80.0));
+    let (t, s) = (ui.painter().layout(title.to_string(), theme::font_sb(14.0), if enabled { p.text } else { p.muted }, (w - 92.0).max(80.0)), small(text));
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, t.size().y + s.size().y + 18.0), if enabled { Sense::click() } else { Sense::hover() });
+    let hov = ui.ctx().animate_bool_with_time(resp.id.with("hover"), enabled && resp.hovered(), 0.12);
+    let bg = if on { p.accent_soft } else { p.card.lerp_to_gamma(p.hover, hov) };
+    ui.painter().rect(rect, rounding(10.0), bg, Stroke::new(1.0, if on { p.accent } else { p.border }), StrokeKind::Inside);
+    let c = pos2(rect.left() + 20.0, rect.center().y);
+    ui.painter().circle(c, 8.0, p.input, Stroke::new(1.5, if on { p.accent } else { p.border_strong }));
+    if on {
+        ui.painter().circle_filled(c, 4.5, p.accent);
+    }
+    icons::paint(ui.painter(), Rect::from_center_size(pos2(rect.left() + 50.0, rect.center().y), vec2(20.0, 20.0)), icon, p.muted, bg);
+    let top = pos2(rect.left() + 72.0, rect.top() + 9.0);
+    let line = t.size().y;
+    ui.painter().galley(top, t, p.text);
+    ui.painter().galley(top + vec2(0.0, line), s, p.muted);
+    focus_ring(ui, rect, 10.0, &resp);
+    resp.widget_info(|| WidgetInfo::selected(Role::RadioButton, enabled, on, format!("{title}. {text}")));
+    let clicked = resp.clicked();
+    if enabled {
+        resp.on_hover_cursor(CursorIcon::PointingHand);
+    }
+    clicked
+}
+
+/// A tick box with its text, which can be clicked too.
+pub fn checkbox_l(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
+    let p = theme::pal(ui);
+    let mut r = checkbox(ui, on);
+    if ui.add(egui::Label::new(RichText::new(label).color(p.text)).sense(Sense::click())).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+        *on = !*on;
+        r.mark_changed();
+    }
+    ticked(&r, *on, label);
+    r
+}
+
+/// What a screen reader says about something that is drawn by hand.
+pub fn named(r: &Response, kind: Role, enabled: bool, label: &str) {
+    r.widget_info(|| WidgetInfo::labeled(kind, enabled, label));
+}
+
+pub fn ticked(r: &Response, on: bool, label: &str) {
+    r.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, on, label));
+}
+
+/// `partly`: something inside is ticked, but not everything. Drawn as a dash.
+pub fn checkbox_part(ui: &mut Ui, on: &mut bool, partly: bool) -> Response {
+    let r = checkbox(ui, on);
+    if partly && !*on {
+        let p = theme::pal(ui);
+        ui.painter().rect_filled(Rect::from_center_size(r.rect.center(), vec2(9.0, 2.5)), rounding(1.0), p.accent);
+    }
+    r
 }
 
 pub fn checkbox(ui: &mut Ui, on: &mut bool) -> Response {
@@ -314,14 +416,17 @@ pub fn segmented<T: Copy + PartialEq>(ui: &mut Ui, cur: &mut T, items: &[(T, &st
     let p = theme::pal(ui);
     let font = theme::font_sb(13.0);
     let galleys: Vec<_> = items.iter().map(|(_, l)| ui.painter().layout_no_wrap((*l).to_string(), font.clone(), Color32::PLACEHOLDER)).collect();
-    let (pad, h) = (16.0, 34.0);
+    // tighter in a narrow window, rather than running out of the card
+    let text: f32 = galleys.iter().map(|g| g.size().x).sum();
+    let (pad, h) = (((ui.available_width() - 8.0 - text) / (2.0 * items.len().max(1) as f32)).clamp(6.0, 16.0), 34.0);
     let total: f32 = galleys.iter().map(|g| g.size().x + 2.0 * pad).sum::<f32>() + 8.0;
     let (rect, base) = ui.allocate_exact_size(vec2(total, h), Sense::hover());
     ui.painter().rect(rect, rounding(10.0), p.hover, Stroke::new(1.0, p.border), StrokeKind::Inside);
     let mut changed = false;
     let mut x = rect.left() + 4.0;
     let mut cells = Vec::new();
-    for (i, ((v, _), g)) in items.iter().zip(&galleys).enumerate() {
+    let mut focus = Vec::new();
+    for (i, ((v, label), g)) in items.iter().zip(&galleys).enumerate() {
         let w = g.size().x + 2.0 * pad;
         let r = Rect::from_min_size(pos2(x, rect.top() + 4.0), vec2(w, h - 8.0));
         let resp = ui.interact(r, base.id.with(i), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
@@ -329,6 +434,8 @@ pub fn segmented<T: Copy + PartialEq>(ui: &mut Ui, cur: &mut T, items: &[(T, &st
             *cur = *v;
             changed = true;
         }
+        resp.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, *v == *cur, *label));
+        focus.push((r, resp));
         cells.push((r, *v == *cur));
         x += w;
     }
@@ -341,6 +448,9 @@ pub fn segmented<T: Copy + PartialEq>(ui: &mut Ui, cur: &mut T, items: &[(T, &st
     for ((r, selected), g) in cells.iter().zip(galleys) {
         let c = if *selected { p.text } else { p.muted };
         ui.painter().galley(pos2(r.center().x - g.size().x / 2.0, r.center().y - g.size().y / 2.0), g, c);
+    }
+    for (r, resp) in &focus {
+        focus_ring(ui, *r, 7.0, resp);
     }
     changed
 }

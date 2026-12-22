@@ -11,53 +11,89 @@ impl App {
         let p = theme::pal(ui);
         let hist = &self.settings.history;
         let latest = hist.first().cloned();
-        let greeting = if latest.is_some() { "Welcome back" } else { "Welcome to Carryall" };
+        let greeting = if latest.is_some() { "Overview" } else { "Welcome to Carryall" };
         widgets::page_header(ui, greeting, "Your files and your app list, ready to move between Windows and Linux.");
 
         let mut go: Option<Page> = None;
 
-        // Status banner
+        let found = self.copies.found.clone();
+        let auto = found.as_ref().and_then(|f| f.newest.clone()).filter(|_| latest.is_none());
         match &latest {
-            None => {
-                widgets::banner(ui, Tone::Accent, Icon::Shield, "You haven't made a backup yet", "It takes a minute: pick folders, press the button, done.", |ui| {
-                    ui.add_space(4.0);
-                    if widgets::button_i(ui, "Create your first backup", Btn::Primary, true, Some(Icon::Backup)).clicked() {
-                        go = Some(Page::Backup);
-                    }
-                });
-            }
+            None if auto.is_some() => widgets::hero(ui, Tone::Ok, Icon::ShieldCheck, "Your files are backed up", &format!("There is a backup from {} in your backup folder.", util::ago(auto.as_ref().map_or(0, |a| a.1))), |ui| {
+                if widgets::button_i(ui, "Back up now", Btn::Primary, true, Some(Icon::Backup)).clicked() {
+                    go = Some(Page::Backup);
+                }
+            }),
+            None => widgets::hero(ui, Tone::Accent, Icon::Shield, "You haven't made a backup yet", "Pick folders, press the button, done.", |ui| {
+                if widgets::button_i(ui, "Create a backup", Btn::Primary, true, Some(Icon::Backup)).clicked() {
+                    go = Some(Page::Backup);
+                }
+            }),
             Some(r) => {
                 let days = core::now_unix().saturating_sub(r.created_unix) / 86400;
                 let (tone, icon, title) = if r.verify_ok == Some(false) {
-                    (Tone::Err, Icon::Alert, "Your latest backup failed its check".to_string())
+                    (Tone::Err, Icon::Alert, "Your latest backup is damaged".to_string())
                 } else if days >= 14 {
                     (Tone::Warn, Icon::Alert, format!("Your last backup is {days} days old"))
                 } else {
-                    (Tone::Ok, Icon::ShieldCheck, "Your files are protected".to_string())
+                    (Tone::Ok, Icon::ShieldCheck, "Your files are backed up".to_string())
                 };
-                let msg = format!("Last backup {} · {} · {}", util::ago(r.created_unix), core::count_files(r.files), core::human(r.archive_bytes));
-                widgets::banner(ui, tone, icon, &title, &msg, |ui| {
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        if widgets::button_i(ui, "Back up now", Btn::Primary, true, Some(Icon::Backup)).clicked() {
-                            go = Some(Page::Backup);
-                        }
-                        if widgets::button_i(ui, "Restore", Btn::Secondary, true, Some(Icon::Restore)).clicked() {
-                            go = Some(Page::Restore);
-                        }
-                    });
+                let msg = format!("Last backup {}: {}, {}{}.", util::ago(r.created_unix), core::count_files(r.files), core::human(r.bytes), if r.encrypted { ", encrypted" } else { "" });
+                widgets::hero(ui, tone, icon, &title, &msg, |ui| {
+                    if widgets::button_i(ui, "Back up now", Btn::Primary, true, Some(Icon::Backup)).clicked() {
+                        go = Some(Page::Backup);
+                    }
+                    if widgets::button_i(ui, "Restore", Btn::Secondary, true, Some(Icon::Restore)).clicked() {
+                        go = Some(Page::Restore);
+                    }
                 });
             }
         }
 
-        // Stats
-        let total_files: u64 = hist.iter().map(|h| h.files).sum();
+        // Would the newest backup survive a broken drive, or a fire?
+        if let Some(f) = found.filter(|f| f.newest.is_some()) {
+            let rule = f.rule(&self.settings);
+            widgets::card(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_max_width((ui.available_width() - 190.0).max(150.0));
+                        widgets::card_title(ui, if rule.met() { "Safe, even when things go really wrong" } else { "Make your backup safer" }, None);
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
+                        if widgets::button_i(ui, if rule.met() { "See the copies" } else { "Add a safe copy" }, if rule.met() { Btn::Ghost } else { Btn::Primary }, true, Some(Icon::Disk)).clicked() {
+                            go = Some(Page::Copies);
+                        }
+                    });
+                });
+                super::copies_page::rule_rows(ui, &rule, f.main.as_ref().is_some_and(|m| f.same_drive(m)));
+            });
+        }
+
+        // The three things that decide whether a backup will help one day
         let stored: u64 = hist.iter().map(|h| h.archive_bytes).sum();
-        let verified = hist.iter().filter(|h| h.verify_ok == Some(true)).count();
+        let checked = hist.iter().filter(|h| h.verify_ok == Some(true)).filter_map(|h| h.last_verified_unix).max();
+        let healthy = hist.iter().filter(|h| h.verify_ok == Some(true)).count();
+        let free = self.backup.free(&self.settings);
+        let need = latest.as_ref().map_or(0, |l| l.archive_bytes);
+        let tight = free.is_some_and(|f| f < need.saturating_mul(2));
         ui.columns(3, |c| {
-            widgets::stat_card(&mut c[0], Icon::Archive, "Backups", &hist.len().to_string(), &format!("{} stored", core::human(stored)), Tone::Accent);
-            widgets::stat_card(&mut c[1], Icon::Folder, "Files protected", &core::fmt_int(latest.as_ref().map(|l| l.files).unwrap_or(0)), &format!("{} across all backups", core::fmt_int(total_files)), Tone::Ok);
-            widgets::stat_card(&mut c[2], Icon::ShieldCheck, "Verified", &format!("{verified} of {}", hist.len()), if verified == hist.len() && !hist.is_empty() { "All checked and healthy" } else { "Check them on the Verify page" }, if verified > 0 { Tone::Ok } else { Tone::Neutral });
+            widgets::stat_card(&mut c[0], Icon::Archive, "Backups", &hist.len().to_string(), &format!("{} in total", core::human(stored)), Tone::Accent);
+            widgets::stat_card(
+                &mut c[1],
+                Icon::ShieldCheck,
+                "Last check",
+                &checked.map(util::ago).unwrap_or_else(|| "Never".into()),
+                &if hist.is_empty() { "Nothing to check yet".to_string() } else { format!("{healthy} of {} checked and healthy", hist.len()) },
+                if checked.is_some() { Tone::Ok } else { Tone::Neutral },
+            );
+            widgets::stat_card(
+                &mut c[2],
+                Icon::Disk,
+                "Free space",
+                &free.map(core::human).unwrap_or_else(|| "Unknown".into()),
+                if free.is_none() { "The backup folder can't be read now" } else if tight { "Getting low on the backup drive" } else { "On the backup drive" },
+                if tight { Tone::Warn } else { Tone::Accent },
+            );
         });
 
         // Quick actions
@@ -67,7 +103,7 @@ impl App {
                 if widgets::button_i(ui, "See my apps", Btn::Secondary, true, Some(Icon::Archive)).clicked() {
                     go = Some(Page::Apps);
                 }
-                if widgets::button_i(ui, "Verify a backup", Btn::Secondary, true, Some(Icon::ShieldCheck)).clicked() {
+                if widgets::button_i(ui, "Check a backup", Btn::Secondary, true, Some(Icon::ShieldCheck)).clicked() {
                     go = Some(Page::Verify);
                 }
             });
@@ -90,6 +126,7 @@ impl App {
                     }
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| {
+                            ui.set_max_width(ui.available_width() - 190.0); // the badges
                             ui.spacing_mut().item_spacing.y = 0.0;
                             ui.label(RichText::new(util::date(h.created_unix)).font(theme::font_sb(14.0)).color(p.text));
                             ui.label(RichText::new(format!("{} · {} · {}", h.labels.join(", "), core::count_files(h.files), core::human(h.archive_bytes))).size(12.5).color(p.muted));

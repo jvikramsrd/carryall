@@ -313,7 +313,8 @@ fn plan_row(ui: &mut Ui, p: &Pal, it: &mut PlanItem, n: usize) {
     ui.horizontal(|ui| {
         let can = it.selected.is_some();
         ui.add_enabled_ui(can, |ui| {
-            widgets::checkbox(ui, &mut it.include);
+            let r = widgets::checkbox(ui, &mut it.include);
+            widgets::ticked(&r, it.include, &it.name);
         });
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 2.0;

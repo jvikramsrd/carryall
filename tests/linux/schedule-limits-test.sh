@@ -92,7 +92,7 @@ mkdir -p $H/tiny $H/huge; echo hello > $H/tiny/a.txt; head -c 900000 /dev/urando
 T $BIN auto-backup --dir /mnt/small/bk --name s --no-apps $H/tiny >/dev/null 2>&1; sleep 2
 first=$(ls /mnt/small/bk/s-*.tar.zst | head -n 1)
 T $BIN auto-backup --dir /mnt/small/bk --name s --no-apps --no-incremental $H/huge >/dev/null 2>&1; rc=$?
-chk "a full disk makes the run fail (exit $rc) and logs it" "[ $rc -ne 0 ] && logline /mnt/small/bk | grep -q 'FAILED No space left on device'"
+chk "a full disk makes the run fail (exit $rc) and logs it" "[ $rc -ne 0 ] && logline /mnt/small/bk | grep -q 'FAILED The drive is full'"
 chk "  ...the earlier backup is still there and verifies" "T $BIN verify $first | grep -q 'match.*checksum'"
 chk "  ...no half-written archive was left" "[ \$(ls -A /mnt/small/bk | grep -v -e carryall-auto -e '^s-.*\.tar\.zst\$' -e lock | wc -l) -eq 0 ]"
 umount /mnt/small
@@ -103,7 +103,7 @@ cat > $H/fakebin/notify-send <<'EON'
 echo "NOTE bus=${DBUS_SESSION_BUS_ADDRESS:-none} | $*" >> /home/tester/notes.log
 EON
 chmod +x $H/fakebin/notify-send; chown $U:$U $H/fakebin/notify-send
-mkdir -p /run/user/$UIDN
+mkdir -p /run/user/$UIDN; [ -e /run/user/$UIDN/bus ] || : > /run/user/$UIDN/bus   # a container has no bus; only finding it matters here
 TN $BIN auto-backup --dir $L --name l --no-apps $H/not-here >/dev/null 2>&1
 chk "a failure shows one notice with the reason" "[ \$(grep -c NOTE $H/notes.log) -eq 1 ] && grep -q 'was not found' $H/notes.log && grep -q 'did not run' $H/notes.log"
 chk "  ...it found the desktop's message bus by itself" "grep -q 'bus=unix:path=/run/user/$UIDN/bus' $H/notes.log"

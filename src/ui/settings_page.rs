@@ -4,6 +4,7 @@ use super::icons::Icon;
 use super::widgets::{self, Btn, Tone};
 use super::{App, theme, util};
 use crate::core::{self, Conflict};
+use crate::copies::CopyPlace;
 use crate::schedule::{self, Every, NewSchedule};
 use crate::settings::{Compression, Settings, ThemePref};
 use eframe::egui::{self, Align, Context, Layout, RichText, Ui};
@@ -32,12 +33,22 @@ pub struct Sched {
     day: u8,
     at: String,
     incremental: bool,
+    /// How the backups are locked: 0 not at all, 1 a password kept in the system's password store, 2 a password file
+    lock: u8,
+    pw: String,
+    pw2: String,
     password_file: Option<PathBuf>,
+    /// Sets to keep, 0 = all.
+    keep: u32,
+    /// Days between checks, 0 = never.
+    verify_days: u32,
+    /// Also copy to the places on the Safe copies page.
+    copies: bool,
 }
 
 impl Default for Sched {
     fn default() -> Self {
-        Sched { started: false, busy: false, list: None, last: None, done: None, rx: None, open: false, name: "carryall".into(), kind: 1, day: 6, at: "02:00".into(), incremental: true, password_file: None }
+        Sched { started: false, busy: false, list: None, last: None, done: None, rx: None, open: false, name: "carryall".into(), kind: 1, day: 6, at: "02:00".into(), incremental: true, lock: 0, pw: String::new(), pw2: String::new(), password_file: None, keep: 0, verify_days: 7, copies: true }
     }
 }
 
@@ -58,7 +69,7 @@ impl State {
     pub fn selftest_add(&mut self, ctx: &Context, name: &str, folders: &[PathBuf], out: &PathBuf) -> Result<(), String> {
         let sc = &mut self.sched;
         (sc.open, sc.name, sc.kind, sc.day, sc.at, sc.done) = (true, name.into(), 2, 6, "03:15".into(), None);
-        let n = form_to_schedule(sc, folders, Some(out), true).map_err(str::to_string)?;
+        let n = form_to_schedule(sc, folders, Some(out), true, &[]).map_err(str::to_string)?;
         spawn_add(ctx, sc, n);
         Ok(())
     }
@@ -82,18 +93,25 @@ impl State {
         }
     }
 
+    /// Open the form for a new schedule (asked for on another page).
+    pub fn open_schedule(&mut self) {
+        self.sched.open = true;
+    }
+
     /// Screenshots: show the form for a new schedule.
     pub fn demo_open_schedule(&mut self) {
         self.sched.open = true;
         self.sched.kind = 2;
         self.sched.day = 6;
+        self.sched.lock = 1;
+        self.sched.keep = 5;
     }
 }
 
 const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
 /// What the "Automatic backups" form asks for, as a schedule to create, or the one thing that is wrong with it.
-fn form_to_schedule(sc: &Sched, folders: &[PathBuf], out_dir: Option<&PathBuf>, apps: bool) -> Result<NewSchedule, &'static str> {
+fn form_to_schedule(sc: &Sched, folders: &[PathBuf], out_dir: Option<&PathBuf>, apps: bool, copies: &[CopyPlace]) -> Result<NewSchedule, &'static str> {
     let every = match sc.kind {
         0 => Every::Hourly,
         1 => Every::Daily,
@@ -109,7 +127,18 @@ fn form_to_schedule(sc: &Sched, folders: &[PathBuf], out_dir: Option<&PathBuf>, 
     let Ok((hour, minute)) = schedule::parse_at(every, sc.at.trim()) else {
         return Err(if sc.kind == 0 { "The minute must be a number from 0 to 59." } else { "The time must look like 02:30." });
     };
-    Ok(NewSchedule { name: sc.name.clone(), dir: dir.clone(), dirs: folders.to_vec(), every, hour, minute, incremental: sc.incremental, full_every: 7, apps, password_file: sc.password_file.clone() })
+    match sc.lock {
+        1 if sc.pw.chars().count() < util::MIN_PW => return Err("Type a password of at least 8 characters."),
+        1 if sc.pw != sc.pw2 => return Err("The two passwords are not the same."),
+        2 if sc.password_file.is_none() => return Err("Choose the password file."),
+        _ => {}
+    }
+    let copies = if sc.copies { copies } else { &[] };
+    if sc.lock == 0 && copies.iter().any(|c| c.spot.kind == crate::drives::Kind::Online || !crate::copies::is_folder(&c.to)) {
+        return Err("Only encrypted backups are copied online. Choose a password, or switch the copies off.");
+    }
+    let copy_to = copies.iter().map(|c| c.to.clone()).collect();
+    Ok(NewSchedule { name: sc.name.clone(), dir: dir.clone(), dirs: folders.to_vec(), every, hour, minute, incremental: sc.incremental, full_every: 7, apps, password_file: sc.password_file.clone().filter(|_| sc.lock == 2), keyring: (sc.lock == 1).then(|| sc.name.clone()), keep: sc.keep, verify_days: sc.verify_days, copy_to })
 }
 
 fn spawn_list(ctx: &Context, sc: &mut Sched, backups: Option<PathBuf>) {
@@ -130,8 +159,14 @@ fn spawn_add(ctx: &Context, sc: &mut Sched, n: NewSchedule) {
     sc.rx = Some(rx);
     sc.busy = true;
     let c = ctx.clone();
+    let pw = std::mem::take(&mut sc.pw);
+    sc.pw2.clear();
     std::thread::spawn(move || {
-        let r = schedule::make_spec(&n).and_then(|spec| schedule::add(&spec, schedule::detect_backend()?, false)).map_err(|e| format!("{e:#}"));
+        let saved = match &n.keyring {
+            Some(k) => crate::keyring::set(k, &pw),
+            None => Ok(()),
+        };
+        let r = saved.and_then(|()| schedule::make_spec(&n)).and_then(|spec| schedule::add(&spec, schedule::detect_backend()?, false)).map_err(|e| format!("{e:#}"));
         let _ = tx.send(SchedMsg::Done(r));
         c.request_repaint();
     });
@@ -199,6 +234,9 @@ impl App {
         widgets::card(ui, |ui| {
             widgets::card_title(ui, "Appearance", None);
             dirty |= widgets::segmented(ui, &mut s.theme, &[(ThemePref::System, "Match system"), (ThemePref::Light, "Light"), (ThemePref::Dark, "Dark")]);
+            ui.add_space(8.0);
+            widgets::field_label(ui, "Text size");
+            dirty |= widgets::segmented(ui, &mut s.text_scale, &[(100u16, "Normal"), (120, "Large"), (145, "Very large")]);
         });
 
         widgets::card(ui, |ui| {
@@ -208,7 +246,7 @@ impl App {
                     ui.spacing_mut().item_spacing.y = 1.0;
                     ui.label(RichText::new("Save backups to").font(theme::font_sb(14.0)).color(p.text));
                     let shown = s.out_dir.as_ref().map(|d| util::short_path(d)).unwrap_or_else(|| "Not set".into());
-                    ui.label(RichText::new(util::truncate_start(&shown, 60)).size(12.5).color(p.muted));
+                    ui.label(RichText::new(widgets::fit_path(ui, &shown, 145.0)).size(12.5).color(p.muted));
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if widgets::button_i(ui, "Change…", Btn::Secondary, true, Some(Icon::Folder)).clicked() {
@@ -315,29 +353,60 @@ impl App {
                 ui.add_space(4.0);
                 widgets::switch_row(ui, "Only save what changed", "Each run builds on the previous one, and a new full backup is made after 7. Leave this on unless you want every run to be complete on its own.", &mut sc.incremental);
                 ui.add_space(4.0);
-                ui.label(RichText::new(format!("Backs up the {} folder{} ticked on the Back up page into {}. Old backups are never deleted automatically.", folders.len(), if folders.len() == 1 { "" } else { "s" }, s.out_dir.as_ref().map(|d| util::short_path(d)).unwrap_or_else(|| "(no folder chosen)".into()))).size(12.5).color(p.muted));
+                ui.label(RichText::new(format!("Backs up the {} folder{} ticked on the Back up page into {}. {}", folders.len(), if folders.len() == 1 { "" } else { "s" }, s.out_dir.as_ref().map(|d| util::short_path(d)).unwrap_or_else(|| "(no folder chosen)".into()), if sc.keep == 0 { "Old backups are never deleted." } else { "Older sets are deleted after a good run, never one that a kept backup needs." })).size(12.5).color(p.muted));
                 ui.add_space(4.0);
-                ui.label(RichText::new(match &sc.password_file {
-                    Some(f) => format!("Encrypted with the password in {}", util::short_path(f)),
-                    None => "These backups are not encrypted.".to_string(),
-                }).size(12.5).color(if sc.password_file.is_some() { p.ok } else { p.warn }));
-                ui.horizontal(|ui| {
-                    if widgets::button_i(ui, if sc.password_file.is_some() { "Use another password file…" } else { "Encrypt with a password file…" }, Btn::Ghost, true, Some(Icon::Lock)).clicked() {
-                        if let Some(f) = rfd::FileDialog::new().pick_file() {
-                            match crate::auto::read_password_file(&f) {
-                                Ok(_) => sc.password_file = Some(f),
-                                Err(e) => toast = Some((Tone::Err, format!("{e:#}"))),
+                widgets::divider(ui);
+                ui.add_space(4.0);
+                egui::Grid::new("sched_grid2").num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
+                    widgets::field_label(ui, "Encrypt");
+                    widgets::segmented(ui, &mut sc.lock, &[(0u8, "No"), (1, "With a password"), (2, "With a password file")]);
+                    ui.end_row();
+                    if sc.lock == 1 {
+                        widgets::field_label(ui, "Password");
+                        widgets::text_input_w(ui, &mut sc.pw, "At least 8 characters", true, 300.0);
+                        ui.end_row();
+                        widgets::field_label(ui, "Repeat password");
+                        widgets::text_input_w(ui, &mut sc.pw2, "Type it again", true, 300.0);
+                        ui.end_row();
+                    }
+                    if sc.lock == 2 {
+                        widgets::field_label(ui, "File");
+                        let label = sc.password_file.as_ref().map(|f| util::truncate_start(&util::short_path(f), 36)).unwrap_or_else(|| "Choose a file…".into());
+                        if widgets::button_i(ui, &label, Btn::Secondary, true, Some(Icon::Lock)).clicked() {
+                            if let Some(f) = rfd::FileDialog::new().pick_file() {
+                                match crate::auto::read_password_file(&f) {
+                                    Ok(_) => sc.password_file = Some(f),
+                                    Err(e) => toast = Some((Tone::Err, format!("{e:#}"))),
+                                }
                             }
                         }
+                        ui.end_row();
                     }
-                    if sc.password_file.is_some() && widgets::button(ui, "Don't encrypt", Btn::Ghost, true).clicked() {
-                        sc.password_file = None;
-                    }
+                    widgets::field_label(ui, "Keep");
+                    widgets::segmented(ui, &mut sc.keep, &[(0u32, "Everything"), (3, "3 sets"), (5, "5 sets"), (10, "10 sets")]);
+                    ui.end_row();
+                    widgets::field_label(ui, "Check for damage");
+                    widgets::segmented(ui, &mut sc.verify_days, &[(0u32, "Never"), (7, "Every week"), (30, "Every month")]);
+                    ui.end_row();
                 });
-                ui.label(RichText::new("A password file is a text file whose first line is the password, readable only by you. Nobody is there to type it when a scheduled backup runs, and anyone who can read the file can open those backups.").size(12.0).color(p.faint));
+                ui.add_space(4.0);
+                if s.copies.is_empty() {
+                    ui.label(RichText::new("To keep a second copy on a USB drive or online, add it on the Safe copies page first.").size(12.5).color(p.muted));
+                } else {
+                    let names: Vec<&str> = s.copies.iter().map(|c| c.name.as_str()).collect();
+                    widgets::switch_row(ui, "Also make the safe copies", &format!("To {}. A drive that isn't connected is skipped until a later backup finds it.", names.join(", ")), &mut sc.copies);
+                }
+                ui.add_space(4.0);
+                let lock = match sc.lock {
+                    1 => "The password is kept in this system's own password store, which is open while you are signed in. Keep it somewhere else too: a new computer does not have it.",
+                    2 => "A password file is a text file whose first line is the password, readable only by you. It also works while nobody is signed in, but anyone who can read the file can open those backups.",
+                    _ => "These backups are not encrypted: anyone who gets the file can read it.",
+                };
+                ui.label(RichText::new(lock).size(12.5).color(if sc.lock == 0 { p.warn } else { p.muted }));
+                ui.label(RichText::new("A set is a full backup and the smaller ones built on it.").size(12.5).color(p.muted));
                 ui.add_space(6.0);
-                let form = form_to_schedule(sc, &folders, s.out_dir.as_ref(), s.include_apps);
-                ui.horizontal(|ui| {
+                let form = form_to_schedule(sc, &folders, s.out_dir.as_ref(), s.include_apps, &s.copies);
+                ui.horizontal_wrapped(|ui| {
                     if widgets::button_i(ui, "Start automatic backups", Btn::Primary, form.is_ok() && !sc.busy, Some(Icon::Check)).clicked() {
                         if let Ok(n) = &form {
                             sched_add = Some(n.clone());
@@ -471,32 +540,54 @@ mod tests {
     }
 
     #[test]
+    fn the_form_asks_for_a_password_it_can_use() {
+        let (folders, out) = (vec![PathBuf::from("Docs")], PathBuf::from("Backups"));
+        let nas = [CopyPlace { to: "nas:backups".into(), ..Default::default() }];
+        let ask = |f: &Sched| form_to_schedule(f, &folders, Some(&out), true, &nas);
+        let mut f = form(1, "02:00");
+        assert!(ask(&f).unwrap_err().contains("Only encrypted"));
+        f.lock = 1;
+        f.pw = "short".into();
+        assert!(ask(&f).unwrap_err().contains("at least 8"));
+        (f.pw, f.pw2) = ("long-enough".into(), "long-enoughh".into());
+        assert!(ask(&f).unwrap_err().contains("not the same"));
+        f.pw2 = f.pw.clone();
+        f.keep = 5;
+        let n = ask(&f).unwrap();
+        assert_eq!((n.keyring.as_deref(), n.password_file.is_none(), n.keep, n.copy_to), (Some("carryall"), true, 5, vec!["nas:backups".to_string()]));
+        (f.copies, f.lock) = (false, 0);
+        assert!(ask(&f).unwrap().copy_to.is_empty());
+        f.lock = 2;
+        assert!(ask(&f).unwrap_err().contains("Choose the password file"));
+    }
+
+    #[test]
     fn the_form_becomes_the_same_schedule_the_command_line_makes() {
         let folders = vec![PathBuf::from("Docs")];
         let out = PathBuf::from("Backups");
-        let n = form_to_schedule(&form(1, "02:00"), &folders, Some(&out), true).unwrap();
+        let n = form_to_schedule(&form(1, "02:00"), &folders, Some(&out), true, &[]).unwrap();
         assert_eq!((n.every, n.hour, n.minute, n.name.as_str(), n.full_every, n.incremental, n.apps), (Every::Daily, 2, 0, "carryall", 7, true, true));
         // hourly takes the minute alone or as the form's old 00:MM
         for (text, minute) in [("30", 30), ("00:30", 30), (" 5 ", 5), ("0", 0)] {
-            let n = form_to_schedule(&form(0, text), &folders, Some(&out), false).unwrap();
+            let n = form_to_schedule(&form(0, text), &folders, Some(&out), false, &[]).unwrap();
             assert_eq!((n.every, n.minute, n.apps), (Every::Hourly, minute, false), "{text:?}");
         }
         let mut weekly = form(2, "23:59");
         weekly.day = 3;
-        assert_eq!(form_to_schedule(&weekly, &folders, Some(&out), true).unwrap().every, Every::Weekly(3));
+        assert_eq!(form_to_schedule(&weekly, &folders, Some(&out), true, &[]).unwrap().every, Every::Weekly(3));
         // each mistake says what is wrong
-        assert!(form_to_schedule(&form(0, "60"), &folders, Some(&out), true).unwrap_err().contains("0 to 59"));
-        assert!(form_to_schedule(&form(1, "2:5x"), &folders, Some(&out), true).unwrap_err().contains("02:30"));
-        assert!(form_to_schedule(&form(1, "24:00"), &folders, Some(&out), true).is_err());
-        assert!(form_to_schedule(&form(1, "02:00"), &[], Some(&out), true).unwrap_err().contains("Tick at least one folder"));
-        assert!(form_to_schedule(&form(1, "02:00"), &folders, None, true).unwrap_err().contains("where to save"));
+        assert!(form_to_schedule(&form(0, "60"), &folders, Some(&out), true, &[]).unwrap_err().contains("0 to 59"));
+        assert!(form_to_schedule(&form(1, "2:5x"), &folders, Some(&out), true, &[]).unwrap_err().contains("02:30"));
+        assert!(form_to_schedule(&form(1, "24:00"), &folders, Some(&out), true, &[]).is_err());
+        assert!(form_to_schedule(&form(1, "02:00"), &[], Some(&out), true, &[]).unwrap_err().contains("Tick at least one folder"));
+        assert!(form_to_schedule(&form(1, "02:00"), &folders, None, true, &[]).unwrap_err().contains("where to save"));
         let mut bad = form(1, "02:00");
         bad.name = "my backups".into();
-        assert!(form_to_schedule(&bad, &folders, Some(&out), true).unwrap_err().contains("letters, digits"));
+        assert!(form_to_schedule(&bad, &folders, Some(&out), true, &[]).unwrap_err().contains("letters, digits"));
         // and the schedule it describes is the command a scheduler runs, with a password file when one is chosen
         let dir = std::env::temp_dir().join(format!("pb-form-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("Docs")).unwrap();
-        let mut n = form_to_schedule(&form(1, "02:00"), &[dir.join("Docs")], Some(&dir.join("out")), true).unwrap();
+        let mut n = form_to_schedule(&form(1, "02:00"), &[dir.join("Docs")], Some(&dir.join("out")), true, &[]).unwrap();
         let spec = schedule::make_spec(&n).unwrap();
         assert_eq!(&spec.args[..2], ["auto-backup", "--dir"], "{:?}", spec.args);
         assert!(spec.args.iter().any(|a| a == "--name") && !spec.args.iter().any(|a| a == "--password-file" || a == "--no-incremental" || a == "--no-apps"));

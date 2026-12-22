@@ -74,6 +74,13 @@ pub fn label_of(path: &Path) -> Option<&'static str> {
     ITEMS.iter().find(|i| path_of(i).and_then(|p| full(&p)).is_some_and(|p| path.starts_with(p))).map(|i| i.label)
 }
 
+/// The items that lie somewhere below `root`, with their path as a walk of `root` will show it.
+pub fn inside(root: &Path) -> Vec<(&'static str, PathBuf)> {
+    let Ok(full) = std::fs::canonicalize(root) else { return Vec::new() };
+    let below = |p: PathBuf| std::fs::canonicalize(p).ok()?.strip_prefix(&full).ok().map(|rel| root.join(rel));
+    found().into_iter().filter_map(|(l, p)| below(p).map(|p| (l, p))).collect()
+}
+
 /// The label to store a folder given only by its path under: an item's own label when it is exactly that item.
 pub fn exact_label(path: &Path) -> Option<&'static str> {
     let full = |p: &Path| std::fs::canonicalize(p).ok();
