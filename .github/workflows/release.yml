@@ -60,7 +60,7 @@ jobs:
     runs-on: ubuntu-latest
     container: archlinux:base-devel
     steps:
-      - run: pacman -Syu --noconfirm git rust
+      - run: pacman -Syu --noconfirm git rust libxkbcommon wayland libglvnd # makepkg wants what the package depends on
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: makepkg (it refuses to run as root)
         run: |
