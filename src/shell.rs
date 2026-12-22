@@ -33,7 +33,10 @@ fn spawn(program: &str, args: &[&str]) -> std::io::Result<std::process::Child> {
             }
             let mut a = vec!["/C", program];
             a.extend_from_slice(args);
-            build("cmd", &a).spawn()
+            let mut c = build("cmd", &a);
+            // cmd.exe looks in the current folder before PATH: a scoop.cmd lying in a download folder must not run
+            c.env("NoDefaultCurrentDirectoryInExePath", "1");
+            c.spawn()
         }
         Err(e) => Err(e),
     }

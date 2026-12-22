@@ -122,6 +122,12 @@ pub fn distro() -> Distro {
     d
 }
 
+/// The system is one read-only image (Fedora Silverblue, Kinoite, Bazzite…): apps come from Flatpak, and packages
+/// are layered with rpm-ostree.
+pub fn image_based() -> bool {
+    std::path::Path::new("/run/ostree-booted").exists()
+}
+
 pub fn in_wsl() -> bool {
     fs::read_to_string("/proc/version").map(|v| v.to_lowercase().contains("microsoft")).unwrap_or(false)
 }
@@ -144,6 +150,10 @@ pub fn detect_managers() -> Vec<String> {
         _ => 10,
     };
     found.sort_by_key(|k| rank(k));
+    // Fedora Silverblue, Kinoite, Bazzite and the like have a dnf command that cannot install onto the read-only system
+    if image_based() {
+        found.retain(|k| k != "dnf" && k != "yum");
+    }
     // yum is usually a dnf alias; keep only one.
     if found.iter().any(|k| k == "dnf") {
         found.retain(|k| k != "yum");

@@ -32,6 +32,10 @@ sha2 = "0.11.3"
 tar = "0.4.47"
 walkdir = "3.1.1"
 zstd = { version = "0.14.5", features = ["zstdmt"] }
+rpassword = "7.5.5"
+
+[build-dependencies]
+winresource = { version = "0.1", default-features = false }
 
 [profile.release]
 lto = true
@@ -41,6 +45,9 @@ codegen-units = 1
 
 [target."cfg(windows)".dependencies]
 winreg = "0.56.0"
+
+[target."cfg(unix)".dependencies]
+libc = "0.2.192"
 
 # Key derivation is deliberately slow; keep it fast enough to test in a debug build.
 [profile.dev.package.argon2]

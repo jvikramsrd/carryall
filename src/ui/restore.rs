@@ -7,8 +7,11 @@ use super::{App, Kind, Page, theme, util};
 use crate::core::{self, Conflict, RestoreOptions};
 use crate::device;
 use crate::settings::Settings;
-use eframe::egui::{Align, Context, Layout, RichText, Ui};
+use eframe::egui::{self, Align, Context, Layout, RichText, Ui};
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, channel};
 
 pub struct State {
     pub pick: ArchivePick,
@@ -18,6 +21,20 @@ pub struct State {
     conflict: Conflict,
     /// Write "Apps from <computer>.md" next to the restored files.
     app_list: bool,
+    /// Choose single files instead of whole folders.
+    single: bool,
+    pub files: super::browse::Browser,
+    preview: Option<Preview>,
+    open_steps: bool,
+}
+
+/// The "what would happen" window.
+struct Preview {
+    rx: Option<Receiver<Result<core::Preview, String>>>,
+    cancel: Arc<AtomicBool>,
+    result: Option<Result<core::Preview, String>>,
+    /// What to run when the person says yes.
+    opts: RestoreOptions,
 }
 
 impl State {
@@ -29,22 +46,55 @@ impl State {
             dest: dirs::document_dir().or_else(dirs::home_dir).unwrap_or_default().join("Restored from backup"),
             conflict: s.conflict,
             app_list: true,
+            single: false,
+            files: Default::default(),
+            preview: None,
+            open_steps: false,
         }
     }
 
     pub fn demo_load(&mut self, path: PathBuf, header: core::Header) {
+        self.single = false;
+        self.files = Default::default();
+        self.preview = None;
         self.pick.path = Some(path);
         self.pick.encrypted = true;
         self.labels_on = header.labels.iter().map(|l| (l.name.clone(), true)).collect();
         self.pick.header = Some(header);
     }
 
-    pub fn poll(&mut self) -> bool {
+    /// Screenshots: single files, with the list open.
+    pub fn demo_files(&mut self, m: &core::Manifest) {
+        self.single = true;
+        self.files.demo(m);
+    }
+
+    /// Screenshots: the preview window.
+    pub fn demo_preview(&mut self, v: core::Preview) {
+        self.preview = Some(Preview { rx: None, cancel: Arc::default(), result: Some(Ok(v)), opts: RestoreOptions::default() });
+    }
+
+    pub fn poll(&mut self, ctx: Context) -> bool {
+        let mut changed = self.files.poll();
+        // the list is only read when someone wants it: the whole archive has to be read for it
+        if self.single && self.pick.header.is_some() && !self.files.started() {
+            if let Some(path) = self.pick.path.clone() {
+                self.files.load(&ctx, path, self.pick.password());
+            }
+        }
+        if let Some(p) = &mut self.preview {
+            if let Some(Ok(r)) = p.rx.as_ref().map(|rx| rx.try_recv()) {
+                p.result = Some(r);
+                p.rx = None;
+                changed = true;
+            }
+        }
         if self.pick.poll() {
+            self.files = Default::default();
             self.labels_on = self.pick.header.as_ref().map(|h| h.labels.iter().map(|l| (l.name.clone(), true)).collect()).unwrap_or_default();
             return true;
         }
-        false
+        changed
     }
 }
 
@@ -54,25 +104,34 @@ impl App {
         let p = theme::pal(ui);
         let Some(h) = self.restore.pick.header.clone() else { return };
         let mut start: Option<RestoreOptions> = None;
+        let mut look = false;
+        let single = self.restore.single;
         let selected: Vec<String> = self.restore.labels_on.iter().filter(|l| l.1).map(|l| l.0.clone()).collect();
         let (n, files, bytes) = h.labels.iter().filter(|l| selected.contains(&l.name)).fold((0, 0u64, 0u64), |a, l| (a.0 + 1, a.1 + l.files, a.2 + l.bytes));
+        let (files, bytes) = if single { self.restore.files.totals() } else { (files, bytes) };
+        let nothing = files == 0 && (single || n == 0);
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
-                ui.label(RichText::new(format!("{n} folder{} selected", if n == 1 { "" } else { "s" })).font(theme::font_sb(14.0)).color(p.text));
-                ui.label(RichText::new(if n == 0 { "Tick at least one folder.".to_string() } else { format!("{} · {}", core::count_files(files), core::human(bytes)) }).size(12.5).color(if n == 0 { p.warn } else { p.muted }));
+                ui.label(RichText::new(if single { format!("{} selected", core::count_files(files)) } else { format!("{n} folder{} selected", if n == 1 { "" } else { "s" }) }).font(theme::font_sb(14.0)).color(p.text));
+                ui.label(RichText::new(if nothing { if single { "Tick a file or folder in the list." } else { "Tick at least one folder." }.to_string() } else if single { core::human(bytes) } else { format!("{} · {}", core::count_files(files), core::human(bytes)) }).size(12.5).color(if nothing { p.warn } else { p.muted }));
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if widgets::button_i(ui, "Restore", Btn::Primary, n > 0 && !self.restore.pick.chain_blocking(), Some(Icon::Restore)).clicked() {
+                let ready = !nothing && !self.restore.pick.chain_blocking();
+                let go = widgets::button_i(ui, "Restore", Btn::Primary, ready, Some(Icon::Restore)).clicked();
+                look = widgets::button_i(ui, "Preview", Btn::Secondary, ready, Some(Icon::Info)).on_hover_text("See what would be added or replaced. Nothing is written.").clicked();
+                if go || look {
                     let all = selected.len() == h.labels.len();
                     let opts = RestoreOptions {
                         archive: self.restore.pick.path.clone().unwrap_or_default(),
                         dest: self.restore.dest.clone(),
                         standard: self.restore.standard,
                         password: self.restore.pick.password(),
-                        labels: (!all).then_some(selected.clone()),
+                        labels: (!all && !single).then_some(selected.clone()),
+                        paths: single.then(|| self.restore.files.chosen()),
+                        check_space: true,
                         conflict: self.restore.conflict,
-                        save_app_list: h.has_apps && self.restore.app_list,
+                        save_app_list: h.has_apps && self.restore.app_list && !single,
                         bases: self.restore.pick.bases.clone(),
                     };
                     self.settings.conflict = opts.conflict;
@@ -81,6 +140,17 @@ impl App {
                 }
             });
         });
+        if let Some(opts) = start.take_if(|_| look) {
+            let (tx, rx) = channel();
+            let cancel = Arc::new(AtomicBool::new(false));
+            let job = core::Job { tx: channel().0, cancel: cancel.clone(), progress: Arc::default() };
+            let (c, o) = (ctx.clone(), opts.clone());
+            std::thread::spawn(move || {
+                let _ = tx.send(core::preview(&o, &job).map_err(|e| format!("{e:#}")));
+                c.request_repaint();
+            });
+            self.restore.preview = Some(Preview { rx: Some(rx), cancel, result: None, opts });
+        }
         if let Some(opts) = start.take() {
             self.spawn(ctx, Kind::Restore, "Restoring your files", None, move |job| core::restore(&opts, job));
         }
@@ -95,6 +165,12 @@ impl App {
 
         widgets::card(ui, |ui| {
             widgets::card_title(ui, "What to restore", None);
+            widgets::segmented(ui, &mut self.restore.single, &[(false, "Whole folders"), (true, "Single files")]);
+            ui.add_space(4.0);
+            if self.restore.single {
+                self.restore.files.ui(ui);
+                return;
+            }
             ui.horizontal(|ui| {
                 if widgets::button(ui, "Select all", Btn::Ghost, true).clicked() {
                     self.restore.labels_on.iter_mut().for_each(|l| l.1 = true);
@@ -109,7 +185,8 @@ impl App {
                     widgets::divider(ui);
                 }
                 ui.horizontal(|ui| {
-                    widgets::checkbox(ui, on);
+                    let r = widgets::checkbox(ui, on);
+                    widgets::ticked(&r, *on, name);
                     ui.label(RichText::new(name.as_str()).font(theme::font_sb(14.0)).color(if *on { p.text } else { p.muted }));
                     if let Some(l) = info {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -131,7 +208,7 @@ impl App {
             };
             ui.label(RichText::new(text).size(12.5).color(p.muted));
             ui.horizontal(|ui| {
-                ui.label(RichText::new(util::truncate_start(&util::short_path(&self.restore.dest), 56)).color(p.text));
+                ui.label(RichText::new(widgets::fit_path(ui, &util::short_path(&self.restore.dest), 145.0)).color(p.text));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if widgets::button_i(ui, "Change…", Btn::Secondary, true, Some(Icon::Folder)).clicked() {
                         if let Some(f) = rfd::FileDialog::new().pick_folder() {
@@ -190,17 +267,107 @@ impl App {
                 self.go(ctx, Page::Apps);
             }
         }
-        after_restore_card(ui);
+        let mut open = self.restore.open_steps;
+        after_restore_card(ui, &mut open);
+        self.restore.open_steps = open;
+    }
+}
+
+impl App {
+    /// What the restore would do, and the button that does it.
+    pub(super) fn preview_modal(&mut self, ctx: &Context) {
+        let Some(pv) = &self.restore.preview else { return };
+        let p = theme::pal_ctx(ctx);
+        let (mut close, mut go) = (false, false);
+        let m = egui::Modal::new(egui::Id::unique("preview")).show(ctx, |ui| {
+            egui::Frame::new().inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+                ui.set_width(540.0_f32.min(ctx.content_rect().width() - 80.0));
+                ui.label(RichText::new("What this restore would do").font(theme::font_h(19.0)).color(p.text));
+                ui.label(RichText::new("Nothing has been written yet.").color(p.muted));
+                ui.add_space(6.0);
+                match &pv.result {
+                    None => {
+                        ui.horizontal(|ui| {
+                            widgets::spinner(ui);
+                            ui.label(RichText::new("Comparing the backup with this computer…").color(p.muted));
+                        });
+                    }
+                    Some(Err(e)) => widgets::banner(ui, Tone::Err, Icon::Alert, "Can't show a preview", e, |_| {}),
+                    Some(Ok(v)) => {
+                        let rows = [
+                            (v.new, "new", "not on this computer yet", Tone::Ok),
+                            (v.replace, "replaced", "a different file with this name is here", Tone::Warn),
+                            (v.same, "the same", "already here, unchanged", Tone::Neutral),
+                            (v.keep, "left alone", "already here, and yours is kept", Tone::Neutral),
+                            (v.beside, "saved beside", "gets a new name next to the one here", Tone::Accent),
+                            (v.renamed, "renamed", "this system can't store the original name", Tone::Neutral),
+                            (v.aside, "kept apart", "keys from a backup that is not encrypted", Tone::Warn),
+                        ];
+                        egui::Grid::new("preview_grid").num_columns(3).spacing([12.0, 8.0]).show(ui, |ui| {
+                            for (n, what, why, tone) in rows.into_iter().filter(|r| r.0 > 0) {
+                                ui.label(RichText::new(core::fmt_int(n)).font(theme::font_sb(16.0)).color(p.text));
+                                widgets::badge(ui, what, tone);
+                                ui.label(RichText::new(why).size(12.5).color(p.muted));
+                                ui.end_row();
+                            }
+                        });
+                        if let Some(s) = &v.space {
+                            widgets::banner(ui, Tone::Warn, Icon::Disk, "There may not be enough room", s, |_| {});
+                        }
+                        if !v.touched.is_empty() {
+                            ui.add_space(4.0);
+                            widgets::divider(ui);
+                            widgets::field_label(ui, "Files that are already here");
+                            ui.spacing_mut().interact_size.y = 20.0;
+                            ui.spacing_mut().item_spacing.y = 4.0;
+                            egui::ScrollArea::vertical().max_height(170.0).auto_shrink([false, true]).show_rows(ui, 20.0, v.touched.len(), |ui, r| {
+                                for (change, path) in &v.touched[r] {
+                                    let (what, tone) = match change {
+                                        core::Change::Replace => ("replaced", Tone::Warn),
+                                        core::Change::Keep => ("left alone", Tone::Neutral),
+                                        _ => ("saved beside", Tone::Accent),
+                                    };
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new(util::truncate_start(&crate::cli::printable(&util::short_path(path)), 58)).size(12.5).color(p.text));
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(RichText::new(what).size(12.0).color(widgets::tone(p, tone).0)));
+                                    });
+                                }
+                            });
+                        }
+                    }
+                }
+                ui.add_space(8.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let ok = matches!(pv.result, Some(Ok(_)));
+                    let tight = matches!(&pv.result, Some(Ok(v)) if v.space.is_some());
+                    go = widgets::button_i(ui, if tight { "Restore anyway" } else { "Restore now" }, Btn::Primary, ok, Some(Icon::Restore)).clicked();
+                    close = widgets::button(ui, "Cancel", Btn::Secondary, true).clicked();
+                });
+            });
+        });
+        if go {
+            if let Some(mut pv) = self.restore.preview.take() {
+                // the preview has shown the space problem, if there is one
+                pv.opts.check_space = false;
+                let opts = pv.opts;
+                self.spawn(ctx, Kind::Restore, "Restoring your files", None, move |job| core::restore(&opts, job));
+            }
+        } else if close || m.should_close() {
+            pv.cancel.store(true, Ordering::Relaxed);
+            self.restore.preview = None;
+        }
     }
 }
 
 /// The steps for this computer after a restore. Advice only: Carryall never runs them.
-fn after_restore_card(ui: &mut Ui) {
+fn after_restore_card(ui: &mut Ui, open: &mut bool) {
     let p = theme::pal(ui);
     let c = device::this_computer();
     let found = device::found_summary(&c.profile);
-    widgets::card(ui, |ui| {
-        widgets::card_title(ui, "After you restore", Some("Carryall never runs these steps. A badge marks each command that changes this computer."));
+    let count: usize = c.groups.iter().map(|g| g.steps.len()).sum();
+    let summary = format!("{count} steps that suit {}. Carryall never runs them.", c.profile.distro_name);
+    widgets::fold(ui, "After you restore", &summary, open, |ui| {
+        ui.label(RichText::new("A badge marks each command that changes this computer.").size(12.5).color(p.muted));
         if !found.is_empty() {
             ui.label(RichText::new(format!("Found on this computer: {found}")).size(12.5).color(p.muted));
         }

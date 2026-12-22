@@ -549,6 +549,11 @@ pub struct NewSchedule {
     pub full_every: u32,
     pub apps: bool,
     pub password_file: Option<PathBuf>,
+    /// Name of a password in the system's password store (instead of a file).
+    pub keyring: Option<String>,
+    pub keep: u32,
+    pub verify_days: u32,
+    pub copy_to: Vec<String>,
 }
 
 pub fn make_spec(n: &NewSchedule) -> Result<Spec> {
@@ -558,13 +563,24 @@ pub fn make_spec(n: &NewSchedule) -> Result<Spec> {
     if n.dirs.is_empty() {
         bail!("Choose at least one folder to back up.");
     }
-    if n.password_file.is_none() && n.dirs.iter().any(|d| crate::secrets::label_of(d).is_some()) {
-        bail!("Keys and app data are only backed up encrypted: choose a password file, or leave them out.");
+    let encrypted = n.password_file.is_some() || n.keyring.is_some();
+    if !encrypted && n.copy_to.iter().any(|d| !crate::copies::is_folder(d) || crate::drives::at(Path::new(d)).kind == crate::drives::Kind::Online) {
+        bail!("Only encrypted backups are copied to another place. Choose a password, or leave the copy out.");
+    }
+    if let Some(d) = n.copy_to.iter().find(|d| !crate::copies::valid(d)) {
+        bail!("\"{d}\" is not a place for a copy. Give the full path of a folder, or name:folder, where name is one that `rclone listremotes` shows.");
+    }
+    if !encrypted && n.dirs.iter().any(|d| crate::secrets::label_of(d).is_some()) {
+        bail!("Keys and app data are only backed up encrypted: choose a password (or a password file), or leave them out.");
     }
     let mut args: Vec<String> = Vec::new();
     if let Some(f) = &n.password_file {
         crate::auto::read_password_file(f)?; // fail now, not at 2 a.m.
         args.extend(["--password-file".to_string(), std::path::absolute(f)?.to_string_lossy().into_owned()]);
+    }
+    if let Some(k) = n.keyring.as_ref().filter(|_| n.password_file.is_none()) {
+        crate::keyring::get(k)?;
+        args.extend(["--keyring".to_string(), k.clone()]);
     }
     let mut folders = Vec::new();
     for d in &n.dirs {
@@ -578,6 +594,14 @@ pub fn make_spec(n: &NewSchedule) -> Result<Spec> {
     }
     if !n.apps {
         args.push("--no-apps".into());
+    }
+    for (flag, v) in [("--keep", n.keep), ("--verify-days", n.verify_days)] {
+        if v > 0 {
+            args.extend([flag.to_string(), v.to_string()]);
+        }
+    }
+    for d in &n.copy_to {
+        args.extend(["--copy-to".to_string(), d.clone()]);
     }
     args.extend(folders.iter().map(|f| plain(f)));
     Ok(Spec { name: n.name.clone(), every: n.every, hour: n.hour, minute: n.minute, exe: this_program()?, args })
@@ -714,7 +738,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let docs = root.join("My Docs");
         std::fs::create_dir_all(&docs).unwrap();
-        let mut n = NewSchedule { name: "docs".into(), dir: root.join("backups"), dirs: vec![docs.clone()], every: Every::Daily, hour: 2, minute: 0, incremental: true, full_every: 7, apps: false, password_file: None };
+        let mut n = NewSchedule { name: "docs".into(), dir: root.join("backups"), dirs: vec![docs.clone()], every: Every::Daily, hour: 2, minute: 0, incremental: true, full_every: 7, apps: false, password_file: None, keyring: None, keep: 0, verify_days: 0, copy_to: vec![] };
         let s = make_spec(&n).unwrap();
         assert_eq!(&s.args[..2], ["auto-backup", "--dir"]);
         assert!(s.args.contains(&"--no-apps".to_string()) && !s.args.contains(&"--no-incremental".to_string()) && !s.args.contains(&"--password-file".to_string()));

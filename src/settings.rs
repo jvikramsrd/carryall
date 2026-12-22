@@ -58,6 +58,12 @@ pub struct Settings {
     pub conflict: Conflict,
     pub sources: Vec<SavedSource>,
     pub history: Vec<BackupRecord>,
+    /// Size of everything on the screen, in percent.
+    pub text_scale: u16,
+    /// Places that get a copy of every backup.
+    pub copies: Vec<crate::copies::CopyPlace>,
+    /// What the newest backup was saved on (its drive may be unplugged now).
+    pub last_spot: Option<crate::drives::Spot>,
     /// The first-start screen has been answered; it is never shown again.
     pub welcomed: bool,
 }
@@ -66,7 +72,8 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             theme: ThemePref::System,
-            out_dir: dirs::document_dir().or_else(dirs::home_dir),
+            // a folder of its own: inside Documents every backup would hold the ones before it
+            out_dir: dirs::home_dir().map(|h| h.join(crate::drives::FOLDER)),
             compression: Compression::Balanced,
             encrypt_default: false,
             include_apps: true,
@@ -75,6 +82,9 @@ impl Default for Settings {
             conflict: Conflict::Overwrite,
             sources: Vec::new(),
             history: Vec::new(),
+            text_scale: 100,
+            copies: Vec::new(),
+            last_spot: None,
             welcomed: false,
         }
     }

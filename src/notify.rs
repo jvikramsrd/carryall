@@ -54,7 +54,13 @@ fn send(title: &str, body: &str) {
 fn send(title: &str, body: &str) {
     let mut c = Command::new("notify-send");
     c.args(["--app-name=Carryall", "--urgency=critical", "--", title, body]);
-    // a systemd or cron job does not always have the desktop's message bus in its environment
+    session_bus(&mut c);
+    run_limited(c, 8);
+}
+
+/// A systemd or cron job does not always have the desktop's message bus in its environment.
+#[cfg(unix)]
+pub fn session_bus(c: &mut Command) {
     if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
         let runtime = std::env::var("XDG_RUNTIME_DIR").ok().or_else(|| {
             let id = Command::new("id").arg("-u").output().ok()?;
@@ -64,7 +70,6 @@ fn send(title: &str, body: &str) {
             c.env("DBUS_SESSION_BUS_ADDRESS", format!("unix:path={r}/bus"));
         }
     }
-    run_limited(c, 8);
 }
 
 #[cfg(target_os = "macos")]

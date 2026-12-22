@@ -42,16 +42,16 @@ pub const LIGHT: Pal = Pal {
     input: Color32::from_rgb(255, 255, 255),
     text: Color32::from_rgb(29, 36, 29),
     muted: Color32::from_rgb(92, 102, 90),
-    faint: Color32::from_rgb(120, 130, 117),
+    faint: Color32::from_rgb(100, 110, 97),
     accent: Color32::from_rgb(92, 122, 90),
     accent_hover: Color32::from_rgb(78, 106, 77),
     accent_soft: Color32::from_rgb(232, 239, 229),
     accent_text: Color32::from_rgb(73, 100, 72),
-    ok: Color32::from_rgb(22, 163, 94),
-    ok_soft: Color32::from_rgb(230, 247, 238),
-    warn: Color32::from_rgb(217, 119, 6),
-    warn_soft: Color32::from_rgb(254, 243, 226),
-    err: Color32::from_rgb(220, 50, 70),
+    ok: Color32::from_rgb(34, 112, 70),
+    ok_soft: Color32::from_rgb(228, 241, 230),
+    warn: Color32::from_rgb(154, 82, 0),
+    warn_soft: Color32::from_rgb(252, 241, 222),
+    err: Color32::from_rgb(186, 32, 54),
     err_soft: Color32::from_rgb(253, 235, 238),
     dark: false,
 };
@@ -70,8 +70,8 @@ pub const DARK: Pal = Pal {
     text: Color32::from_rgb(236, 241, 233),
     muted: Color32::from_rgb(153, 166, 149),
     faint: Color32::from_rgb(118, 130, 115),
-    accent: Color32::from_rgb(101, 134, 99),
-    accent_hover: Color32::from_rgb(119, 153, 116),
+    accent: Color32::from_rgb(86, 119, 84),
+    accent_hover: Color32::from_rgb(93, 126, 91),
     accent_soft: Color32::from_rgb(24, 36, 24),
     accent_text: Color32::from_rgb(169, 196, 162),
     ok: Color32::from_rgb(52, 199, 123),
@@ -111,56 +111,36 @@ pub fn font_sb(size: f32) -> FontId {
 /// Use the platform's UI font when available (Segoe UI on Windows, common
 /// sans fonts on Linux). Falls back to egui's bundled font otherwise.
 fn load_fonts(ctx: &egui::Context) {
-    let candidates: &[(&str, &[&str])] = &[
-        (
-            "regular",
-            &[
-                "C:/Windows/Fonts/segoeui.ttf",
-                "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
-                "/usr/share/fonts/noto/NotoSans-Regular.ttf",
-                "/usr/share/fonts/google-noto/NotoSans-Regular.ttf",
-                "/usr/share/fonts/google-noto-vf/NotoSans[wght].ttf",
-                "/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf",
-                "/usr/share/fonts/ubuntu/Ubuntu-R.ttf",
-                "/usr/share/fonts/cantarell/Cantarell-Regular.otf",
-                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-            ],
-        ),
-        (
-            "semibold",
-            &[
-                "C:/Windows/Fonts/seguisb.ttf",
-                "/usr/share/fonts/truetype/noto/NotoSans-SemiBold.ttf",
-                "/usr/share/fonts/noto/NotoSans-SemiBold.ttf",
-                "/usr/share/fonts/google-noto/NotoSans-SemiBold.ttf",
-                "/usr/share/fonts/truetype/ubuntu/Ubuntu-M.ttf",
-                "/usr/share/fonts/ubuntu/Ubuntu-M.ttf",
-                "/usr/share/fonts/cantarell/Cantarell-Bold.otf",
-                "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-            ],
-        ),
-        (
-            "heading",
-            &[
-                "C:/Windows/Fonts/segoeuib.ttf",
-                "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
-                "/usr/share/fonts/noto/NotoSans-Bold.ttf",
-                "/usr/share/fonts/google-noto/NotoSans-Bold.ttf",
-                "/usr/share/fonts/truetype/ubuntu/Ubuntu-B.ttf",
-                "/usr/share/fonts/ubuntu/Ubuntu-B.ttf",
-                "/usr/share/fonts/cantarell/Cantarell-Bold.otf",
-                "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-                "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
-            ],
-        ),
+    // Regular, semibold and bold always come from one family: a bold from another one looks like a mistake.
+    let noto = |d: &str| [format!("{d}/NotoSans-Regular.ttf"), format!("{d}/NotoSans-SemiBold.ttf"), format!("{d}/NotoSans-Bold.ttf")];
+    let same = |f: &str| [f.to_string(), f.to_string(), f.to_string()];
+    let families: Vec<[String; 3]> = vec![
+        ["segoeui", "seguisb", "segoeuib"].map(|f| format!("C:/Windows/Fonts/{f}.ttf")),
+        noto("/usr/share/fonts/truetype/noto"),
+        noto("/usr/share/fonts/noto"),
+        noto("/usr/share/fonts/google-noto"),
+        same("/usr/share/fonts/google-noto-vf/NotoSans[wght].ttf"),
+        ["R", "M", "B"].map(|f| format!("/usr/share/fonts/truetype/ubuntu/Ubuntu-{f}.ttf")),
+        ["R", "M", "B"].map(|f| format!("/usr/share/fonts/ubuntu/Ubuntu-{f}.ttf")),
+        ["Regular", "Bold", "Bold"].map(|f| format!("/usr/share/fonts/cantarell/Cantarell-{f}.otf")),
+        ["Sans", "Sans-Bold", "Sans-Bold"].map(|f| format!("/usr/share/fonts/truetype/dejavu/DejaVu{f}.ttf")),
+        ["Sans", "Sans-Bold", "Sans-Bold"].map(|f| format!("/usr/share/fonts/TTF/DejaVu{f}.ttf")),
     ];
     let mut fonts = FontDefinitions::default();
     let defaults = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
     let mut loaded = Vec::new();
-    for (name, paths) in candidates {
-        if let Some(bytes) = paths.iter().find_map(|p| std::fs::read(p).ok()) {
-            fonts.font_data.insert(name.to_string(), Arc::new(FontData::from_owned(bytes)));
-            loaded.push(*name);
+    // the first family with all its weights, or else the first one that is there at all
+    let there = |f: &str| std::path::Path::new(f).is_file();
+    if let Some([regular, semibold, bold]) = families.iter().find(|f| there(&f[0]) && (there(&f[1]) || there(&f[2]))).or_else(|| families.iter().find(|f| there(&f[0]))) {
+        for (name, paths, weight) in [("regular", [regular, regular], 400.0), ("semibold", [semibold, bold], 600.0), ("heading", [bold, semibold], 700.0)] {
+            if let Some(bytes) = paths.iter().find_map(|p| std::fs::read(p).ok()) {
+                let mut data = FontData::from_owned(bytes);
+                if regular.contains("[wght]") {
+                    data.tweak.coords = egui::epaint::text::VariationCoords::new([(b"wght", weight)]);
+                }
+                fonts.font_data.insert(name.to_string(), Arc::new(data));
+                loaded.push(name);
+            }
         }
     }
     let regular_first: Vec<String> = loaded.contains(&"regular").then(|| "regular".to_string()).into_iter().chain(defaults.clone()).collect();
@@ -246,4 +226,36 @@ pub fn install(ctx: &egui::Context) {
         s.animation_time = 0.16;
         s.interaction.tooltip_delay = 0.35;
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Contrast as WCAG 2 defines it.
+    fn contrast(a: Color32, b: Color32) -> f32 {
+        let lum = |c: Color32| {
+            let f = |v: u8| {
+                let v = f32::from(v) / 255.0;
+                if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+            };
+            0.2126 * f(c.r()) + 0.7152 * f(c.g()) + 0.0722 * f(c.b())
+        };
+        let (x, y) = (lum(a), lum(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    #[test]
+    fn all_text_is_readable_in_both_themes() {
+        for p in [&LIGHT, &DARK] {
+            let pairs = [
+                ("text", p.text, p.bg), ("muted", p.muted, p.bg), ("faint", p.faint, p.bg), ("faint on a card", p.faint, p.card), ("muted on hover", p.muted, p.hover),
+                ("selected page", p.accent_text, p.accent_soft), ("button", Color32::WHITE, p.accent), ("button under the pointer", Color32::WHITE, p.accent_hover),
+                ("good", p.ok, p.ok_soft), ("warning", p.warn, p.warn_soft), ("error", p.err, p.err_soft), ("warning on a card", p.warn, p.card), ("error on a card", p.err, p.card),
+            ];
+            for (what, fg, bg) in pairs {
+                assert!(contrast(fg, bg) >= 4.5, "{what} (dark: {}): {:.2}", p.dark, contrast(fg, bg));
+            }
+        }
+    }
 }

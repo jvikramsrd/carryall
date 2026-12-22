@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::time::{Duration, Instant};
 
-const STAGES: [&str; 10] = ["01-home", "02-backup", "03-progress", "04-restore", "05-apps", "06-apps-install", "07-history", "08-settings", "09-home-dark", "10-restore-incremental"];
+const STAGES: [&str; 14] = ["01-home", "02-backup", "03-progress", "04-restore", "05-apps", "06-apps-install", "07-history", "08-settings", "09-home-dark", "10-restore-incremental", "11-restore-files", "12-restore-preview", "13-clean-up", "14-safe-copies"];
 
 pub struct Demo {
     dir: PathBuf,
@@ -39,8 +39,9 @@ impl App {
         let now = now_unix();
         self.result = None;
         self.running = None;
+        self.restore = super::restore::State::new(&self.settings);
         // Pages with more to show get a taller window so nothing important is below the fold.
-        let mut size = egui::vec2(1100.0, match stage { 3 => 1320.0, 4 | 5 => 980.0, 7 => 1500.0, 9 => 1100.0, _ => 740.0 });
+        let mut size = egui::vec2(1100.0, match stage { 0 | 8 => 960.0, 1 => 1560.0, 13 => 1180.0, 3 => 1320.0, 4 | 5 => 980.0, 7 => 1760.0, 9 => 1100.0, 10 => 1000.0, 12 => 900.0, _ => 740.0 });
         // CARRYALL_SCREENSHOT_SIZE=640x800 renders every screen at another size, to check narrow (tiled) windows.
         if let Some((w, h)) = std::env::var("CARRYALL_SCREENSHOT_SIZE").ok().and_then(|v| v.split_once('x').map(|(w, h)| (w.to_string(), h.to_string()))) {
             if let (Ok(w), Ok(h)) = (w.trim().parse::<f32>(), h.trim().parse::<f32>()) {
@@ -86,8 +87,26 @@ impl App {
             self.backup.demo_set(home.join(n), f, b);
         }
         self.backup.demo_app_settings(&home);
+        self.backup.demo_free(home.join("Backups"), 412_000_000_000);
+        {
+            use crate::copies::CopyPlace;
+            use crate::drives::{Kind as On, Place, Spot};
+            let spot = |kind, disk: &str| Spot { kind, disks: if disk.is_empty() { vec![] } else { vec![disk.into()] } };
+            let place = |name: &str, path: PathBuf, spot: Spot, gb: u64| Place { path, name: name.into(), spot, free: Some(gb * 1_000_000_000), problem: None, note: None };
+            let usb = PathBuf::from("/run/media/alex/Blue USB drive");
+            self.settings.copies = vec![CopyPlace { to: usb.join(crate::drives::FOLDER).display().to_string(), name: "Blue USB drive".into(), far: false, spot: spot(On::External, "usb"), last: "x".into(), last_unix: now - 7200 }];
+            self.copies.demo(super::copies_page::Found {
+                places: vec![place("This computer", home.clone(), spot(On::Internal, "a"), 412), place("Blue USB drive", usb, spot(On::External, "usb"), 187), place("Google Drive", home.join("Google Drive"), spot(On::Online, ""), 11), place("photos on nas", PathBuf::from("/mnt/nas"), spot(On::Network, ""), 2_900)],
+                originals: vec![spot(On::Internal, "a")],
+                newest: Some((home.join("Backups/x.tar.zst.enc"), now)),
+                main: Some(spot(On::Internal, "a")),
+                copies: vec![(true, true)],
+                ..Default::default()
+            });
+        }
         match stage {
             0 | 8 => self.go(ctx, Page::Home),
+            13 => self.go(ctx, Page::Copies),
             1 => {
                 self.backup.set_sample_password("correct-horse-battery");
                 self.go(ctx, Page::Backup);
@@ -138,6 +157,33 @@ impl App {
                 self.go(ctx, Page::Apps);
             }
             6 => self.go(ctx, Page::History),
+            10 | 11 => {
+                let files = [("Documents/Budget 2026.xlsx", 48_200u64), ("Documents/Letters/Landlord.docx", 22_100), ("Documents/Letters/Bank.docx", 19_400), ("Documents/Thesis/Chapter 1.docx", 310_000), ("Documents/Thesis/Chapter 2.docx", 284_000), ("Documents/Thesis/Figures/plot.png", 1_840_000), ("Documents/Passport scan.pdf", 2_300_000), ("Documents/Recipes.txt", 8_100), ("Pictures/Holiday/IMG_2041.jpg", 4_100_000)];
+                let entries: Vec<crate::core::Entry> = files.iter().map(|(p, s)| crate::core::Entry { path: p.to_string(), size: *s, sha256: String::new(), mtime: None, stored_in: None }).collect();
+                let m = crate::core::Manifest { version: 2, created_unix: now, source_os: "windows".into(), hostname: "work-laptop".into(), user: "alex".into(), entries };
+                self.demo_stage(ctx, 3);
+                self.restore.demo_files(&m);
+                if stage == 11 {
+                    let docs = home.join("Documents");
+                    use crate::core::Change;
+                    self.restore.demo_preview(crate::core::Preview {
+                        files: 4_047,
+                        bytes: 3_650_000_000,
+                        new: 3_912,
+                        replace: 3,
+                        same: 131,
+                        beside: 1,
+                        touched: vec![(Change::Replace, docs.join("Budget 2026.xlsx")), (Change::Replace, docs.join("Thesis/Chapter 2.docx")), (Change::Replace, docs.join("Recipes.txt")), (Change::Beside, docs.join("notes.txt"))],
+                        ..Default::default()
+                    });
+                }
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+            }
+            12 => {
+                let old = |n: u64, mb: u64| crate::cleanup::Old { path: home.join("Backups").join(format!("backup-laptop-202609{n:02}-180000.tar.zst.enc")), bytes: mb * 1_000_000, created_unix: now };
+                self.history.demo(crate::cleanup::Plan { delete: vec![old(21, 41), old(14, 38), old(7, 1_730)], kept_files: 6, kept_sets: 5 });
+                self.go(ctx, Page::History);
+            }
             9 => {
                 let labels: Vec<LabelInfo> = [("Documents", 1_284u64, 1_240_000_000u64), ("Pictures", 2_410, 1_980_000_000)].iter().map(|(n, f, b)| LabelInfo { name: n.to_string(), files: *f, bytes: *b }).collect();
                 let parent = |i: u64, name: &str| ParentRef { id: format!("{i:032x}"), name: name.into(), created_unix: now - i * 86400 };
@@ -246,6 +292,10 @@ impl App {
                 }
                 self.settings.sources = vec![SavedSource { label: "Docs".into(), path: docs, on: true, custom: true, excludes: Vec::new() }];
                 self.settings.out_dir = Some(out);
+                // a second place, as if a USB drive were connected, and one that is not
+                let usb = t.dir.join("usb");
+                std::fs::create_dir_all(&usb).unwrap_or_else(|e| fail(&e.to_string()));
+                self.settings.copies = [("USB", usb), ("Unplugged", t.dir.join("unplugged/copies"))].map(|(n, p)| crate::copies::CopyPlace { to: p.to_string_lossy().into_owned(), name: n.into(), ..Default::default() }).into();
                 self.settings.include_apps = true;
                 self.backup.set_sample_password(SELFTEST_PW);
                 t.step = 1;
@@ -261,6 +311,13 @@ impl App {
                 let Some(rec) = self.settings.history.first().cloned() else { fail("backup not recorded in history") };
                 if !rec.path.is_file() || !rec.encrypted {
                     fail("archive missing or not encrypted");
+                }
+                let copy = t.dir.join("usb").join(rec.path.file_name().unwrap_or_default());
+                if std::fs::read(&copy).ok() != std::fs::read(&rec.path).ok() || self.settings.copies[0].last_unix == 0 {
+                    fail("the second place has no copy of the backup");
+                }
+                if t.dir.join("unplugged").exists() || self.settings.copies[1].last_unix != 0 {
+                    fail("a drive that is not connected was written to");
                 }
                 if crate::core::read_apps(&rec.path, Some(SELFTEST_PW)).ok().flatten().is_none() {
                     fail("app list missing from archive");
@@ -282,7 +339,7 @@ impl App {
                     dest: restored,
                     standard: false,
                     password: Some(SELFTEST_PW.into()),
-                    labels: None,
+                    labels: None, paths: None, check_space: false,
                     conflict: crate::core::Conflict::Overwrite,
                     save_app_list: true,
                     bases: vec![],

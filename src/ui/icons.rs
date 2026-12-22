@@ -14,6 +14,11 @@ pub enum Icon {
     Clock,
     Sliders,
     Folder,
+    File,
+    ChevronRight,
+    ChevronDown,
+    Disk,
+    Cloud,
     Lock,
     Check,
     X,
@@ -120,6 +125,23 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32, bg: Color32) {
         }
         Icon::Folder => {
             pen.closed(&[(3.0, 6.5), (9.5, 6.5), (11.5, 9.0), (21.0, 9.0), (21.0, 19.0), (3.0, 19.0)]);
+        }
+        Icon::File => {
+            pen.closed(&[(6.0, 3.0), (14.0, 3.0), (18.5, 7.5), (18.5, 21.0), (6.0, 21.0)]);
+            pen.line(&[(14.0, 3.0), (14.0, 7.5), (18.5, 7.5)]);
+        }
+        Icon::ChevronRight => pen.line(&[(9.0, 6.0), (15.0, 12.0), (9.0, 18.0)]),
+        Icon::ChevronDown => pen.line(&[(6.0, 9.0), (12.0, 15.0), (18.0, 9.0)]),
+        Icon::Disk => {
+            pen.rrect(3.0, 6.0, 21.0, 18.0, 2.5);
+            pen.line(&[(3.0, 13.5), (21.0, 13.5)]);
+            pen.line(&[(16.5, 15.8), (17.5, 15.8)]);
+        }
+        Icon::Cloud => {
+            let mut c = pen.arc(8.0, 14.0, 4.5, PI * 0.5, PI * 1.4);
+            c.extend(pen.arc(12.5, 10.0, 5.0, PI * 1.1, PI * 1.85));
+            c.extend(pen.arc(17.5, 14.75, 3.75, -PI * 0.5, PI * 0.5));
+            pen.closed(&c);
         }
         Icon::Lock => {
             pen.rrect(5.0, 11.0, 19.0, 21.0, 2.0);

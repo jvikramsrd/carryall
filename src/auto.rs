@@ -2,7 +2,7 @@
 //!
 //! Each run writes a new archive named `<name>-<UTC time>.tar.zst` (`.enc` when encrypted) into one folder. It builds
 //! on the newest earlier backup of the same name, so only what changed is stored, and starts a fresh full backup
-//! every so often so a restore never needs a long chain. Nothing is ever deleted: old backups are yours to remove.
+//! every so often so a restore never needs a long chain. Old backups are only deleted when `keep` says so (see `cleanup`).
 //!
 //! Nobody watches a scheduled run, so every outcome is written to `carryall-auto.log` next to the backups, and a failure
 //! also shows a desktop notice (once in a while, not every hour). A run that cannot start is a failure too: a backup
@@ -31,6 +31,12 @@ pub struct AutoOptions {
     pub level: i32,
     pub excludes: Vec<String>,
     pub apps: bool,
+    /// Keep the newest this many sets (a full backup and what builds on it) and delete older ones. 0 = keep all.
+    pub keep: u32,
+    /// Read the newest backup back and check it when that was last done this many days ago. 0 = never.
+    pub verify_days: u32,
+    /// Also copy the backup to these folders and rclone destinations.
+    pub copy_to: Vec<String>,
 }
 
 pub fn valid_name(n: &str) -> bool {
@@ -65,6 +71,10 @@ pub fn newest_previous(dir: &Path, name: &str) -> Option<PathBuf> {
 
 /// What to build on, and a sentence saying why (for the log).
 pub fn choose_base(o: &AutoOptions, password: Option<&str>) -> (Option<PathBuf>, String) {
+    // the word of the newest check counts until a new backup has been made
+    if log_lines(&o.dir).iter().rev().map(|l| l.1.as_str()).find(|w| matches!(*w, "OK" | "DAMAGED")) == Some("DAMAGED") {
+        return (None, "The newest earlier backup is damaged: making a full backup.".into());
+    }
     pick_base(o.incremental.then(|| newest_previous(&o.dir, &o.name)).flatten(), o.incremental, o.full_every, password)
 }
 
@@ -77,6 +87,10 @@ pub fn pick_base(candidate: Option<PathBuf>, incremental: bool, full_every: u32,
     let Some(prev) = candidate else {
         return (None, "No earlier backup found: making a full backup.".into());
     };
+    // `core::backup` refuses this too; here it must not make a scheduled backup fail.
+    if password.is_some() && !core::is_encrypted(&prev) {
+        return (None, "The newest earlier backup is not encrypted, so an encrypted one cannot build on it: making a full backup.".into());
+    }
     match core::read_header(&prev, password) {
         Ok(h) if h.id.is_empty() => (None, "The newest earlier backup is from an older version of Carryall: making a full backup.".into()),
         Ok(h) if full_every > 0 && h.depth >= full_every => (None, format!("The chain of incremental backups is {} long: making a new full backup.", h.depth)),
@@ -191,8 +205,12 @@ pub fn record_failure(dir: &Path, e: &anyhow::Error) {
         return;
     }
     append_log(dir, &format!("FAILED {e:#}"));
+    notice(dir, "Carryall: an automatic backup did not run", e);
+}
+
+fn notice(dir: &Path, title: &str, e: &anyhow::Error) {
     if !cfg!(test) && std::env::var_os("CARRYALL_NO_NOTIFY").is_none() && should_notify(&notice_base(), dir) {
-        crate::notify::failure("Carryall: an automatic backup did not run", &format!("{e:#}"));
+        crate::notify::failure(title, &format!("{e:#}"));
     }
 }
 
@@ -203,17 +221,100 @@ fn record_success(dir: &Path, line: &str) {
 }
 
 pub fn run(o: &AutoOptions, password: Option<String>, job: &Job) -> Result<Report> {
-    let result = run_inner(o, password, job);
-    match &result {
+    // held until the very end: no other run may build on a backup that the clean-up is about to remove
+    let mut lock = None;
+    let result = run_inner(o, password.clone(), job, &mut lock);
+    record(o, &result);
+    let mut report = result?;
+    afterwards(o, password.as_deref(), &mut report, job)?;
+    Ok(report)
+}
+
+/// What is asked for on top of the backup itself: a copy elsewhere, a check, and only then making room. Each one that
+/// goes wrong is logged and shown, does not undo the backup, and keeps old backups from being deleted.
+fn afterwards(o: &AutoOptions, password: Option<&str>, report: &mut Report, job: &Job) -> Result<()> {
+    let Some(archive) = report.path.clone() else { return Ok(()) };
+    let mut say = |word: &str, text: String| {
+        append_log(&o.dir, &format!("{word} {text}"));
+        report.message.push_str(&format!(" {text}"));
+    };
+    let problem: std::cell::RefCell<Option<anyhow::Error>> = Default::default();
+    let trouble = |word: &str, title: &str, e: anyhow::Error| {
+        append_log(&o.dir, &format!("{word} {e:#}"));
+        notice(&o.dir, title, &e);
+        problem.borrow_mut().get_or_insert(e);
+    };
+    for dest in &o.copy_to {
+        match crate::copies::copy(&archive, password, dest, job) {
+            Ok(m) => say("COPIED", m),
+            // a stick in a drawer is no failure, until it has been there for too long
+            Err(e) if e.downcast_ref::<crate::copies::Away>().is_some() && !long_since_copied(&o.dir, dest) => say("COPYWAITS", format!("{e:#}. The next run tries again.")),
+            Err(e) => trouble("COPYFAILED", "Carryall: a backup was made, but not copied", e.context(format!("The backup was made, but the copy to {dest} failed"))),
+        }
+    }
+    if o.verify_days > 0 && verify_due(&o.dir, o.verify_days) {
+        job.log("Checking the backup that was just made…".to_string());
+        match core::verify_with(&archive, password, &[], job) {
+            Ok(r) => say("VERIFIED", r.message),
+            Err(e) => trouble("DAMAGED", "Carryall: a backup is damaged", e.context("The newest backup failed its check, so the next one will be a full backup")),
+        }
+    }
+    if o.keep > 0 && problem.borrow().is_none() {
+        match crate::cleanup::plan(&o.dir, &o.name, o.keep as usize, password).and_then(|p| crate::cleanup::run(&p).map(|b| (p.delete.len(), b))) {
+            Ok((0, _)) => {}
+            Ok((n, bytes)) => say("CLEANED", format!("Removed {n} old backup file(s) and freed {}.", core::human(bytes))),
+            Err(e) => trouble("CLEANFAILED", "Carryall: old backups were not removed", e.context("The backup was made, but old ones were not removed")),
+        }
+    }
+    match problem.into_inner() {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
+}
+
+/// Whether a log line speaks of this place, and not of one whose name only starts the same.
+fn about(text: &str, dest: &str) -> bool {
+    text.ends_with(&format!(" to {dest}.")) || text.contains(&format!(" to {dest} and checked")) || text.starts_with(&format!("{dest} already has")) || text.starts_with(&format!("{dest} is not there"))
+}
+
+/// Nothing has reached `dest` for two weeks, although backups were made all that time.
+fn long_since_copied(dir: &Path, dest: &str) -> bool {
+    let old = |t: u64| core::now_unix().saturating_sub(t) > 14 * 86_400;
+    let lines = log_lines(dir);
+    let last = lines.iter().rev().find(|l| l.1 == "COPIED" && about(&l.2, dest)).map(|l| l.0);
+    let waiting_since = lines.iter().find(|l| l.1 == "COPYWAITS" && about(&l.2, dest) && last.is_none_or(|t| l.0 > t)).map(|l| l.0);
+    waiting_since.is_some_and(old)
+}
+
+/// Whether the log says that the backup called `file` was copied to `dest`.
+pub fn was_copied(dir: &Path, file: &str, dest: &str) -> bool {
+    let lines = log_lines(dir);
+    let Some(at) = lines.iter().rposition(|l| l.1 == "OK" && l.2.starts_with(file)) else { return false };
+    lines[at + 1..].iter().take_while(|l| l.1 != "OK").any(|l| l.1 == "COPIED" && about(&l.2, dest))
+}
+
+fn verify_due(dir: &Path, days: u32) -> bool {
+    let last = log_lines(dir).iter().rev().find(|l| l.1 == "VERIFIED").map(|l| l.0);
+    // an hour of slack, or a daily check would slip to every second day
+    last.is_none_or(|t| core::now_unix().saturating_sub(t) + 3600 >= u64::from(days) * 86_400)
+}
+
+fn record(o: &AutoOptions, result: &Result<Report>) {
+    match result {
         Ok(r) => record_success(&o.dir, &format!("OK {} — {}", r.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), r.message)),
         Err(e) => record_failure(&o.dir, e),
     }
-    result
 }
 
-fn run_inner(o: &AutoOptions, password: Option<String>, job: &Job) -> Result<Report> {
+fn run_inner(o: &AutoOptions, password: Option<String>, job: &Job, lock: &mut Option<Lock>) -> Result<Report> {
     if !valid_name(&o.name) {
         bail!("The backup name may only contain letters, digits, '.', '_' and '-' (and not start with a dot).");
+    }
+    if password.is_none() && o.copy_to.iter().any(|d| !crate::copies::is_folder(d)) {
+        bail!("Only encrypted backups are copied to another place. Choose a password, or leave the copy out.");
+    }
+    if let Some(d) = o.copy_to.iter().find(|d| !crate::copies::valid(d)) {
+        bail!("\"{d}\" is not a place for a copy. Give the full path of a folder, or name:folder for rclone.");
     }
     if o.dirs.is_empty() {
         bail!("Say which folders to back up.");
@@ -235,7 +336,7 @@ fn run_inner(o: &AutoOptions, password: Option<String>, job: &Job) -> Result<Rep
             _ => fs::create_dir(&o.dir).with_context(|| format!("creating {}", o.dir.display()))?,
         }
     }
-    let _lock = Lock::acquire(&o.dir)?;
+    *lock = Some(Lock::acquire(&o.dir)?);
     let (base, why) = choose_base(o, password.as_deref());
     job.log(why.clone());
     let out = o.dir.join(archive_name(&o.name, password.is_some(), core::now_unix()));
@@ -290,23 +391,35 @@ pub fn parse_stamp(s: &str) -> Option<u64> {
 
 /// The newest line of `carryall-auto.log` in `dir`, if there is one. Skipped runs (another run was busy) do not count.
 pub fn last_run(dir: &Path) -> Option<LastRun> {
-    use std::io::{Read, Seek, SeekFrom};
-    let mut f = fs::File::open(dir.join(LOG_FILE)).ok()?;
-    let len = f.metadata().ok()?.len();
-    // the end of the file is enough, and the log may be a megabyte
-    f.seek(SeekFrom::Start(len.saturating_sub(16 * 1024))).ok()?;
-    let mut buf = Vec::new();
-    f.take(16 * 1024).read_to_end(&mut buf).ok()?;
-    String::from_utf8_lossy(&buf).lines().rev().find_map(|l| {
-        let (stamp, rest) = l.split_once(' ')?;
-        let at = parse_stamp(stamp)?;
-        let (word, text) = rest.split_once(' ').unwrap_or((rest, ""));
-        match word {
-            "OK" => Some(LastRun { at, ok: true, text: text.to_string() }),
-            "FAILED" => Some(LastRun { at, ok: false, text: text.to_string() }),
-            _ => None,
-        }
+    log_lines(dir).into_iter().rev().find_map(|(at, word, text)| match word.as_str() {
+        "OK" => Some(LastRun { at, ok: true, text }),
+        "FAILED" | "DAMAGED" | "COPYFAILED" | "CLEANFAILED" => Some(LastRun { at, ok: false, text }),
+        _ => None,
     })
+}
+
+/// The newest lines of the log, oldest first: time, word, text.
+fn log_lines(dir: &Path) -> Vec<(u64, String, String)> {
+    use std::io::{Read, Seek, SeekFrom};
+    // the end of the file is enough, and the log may be a megabyte
+    const END: u64 = 64 * 1024;
+    let read = || -> std::io::Result<Vec<u8>> {
+        let mut f = fs::File::open(dir.join(LOG_FILE))?;
+        let len = f.metadata()?.len();
+        f.seek(SeekFrom::Start(len.saturating_sub(END)))?;
+        let mut buf = Vec::new();
+        f.take(END).read_to_end(&mut buf)?;
+        Ok(buf)
+    };
+    let buf = read().unwrap_or_default();
+    String::from_utf8_lossy(&buf)
+        .lines()
+        .filter_map(|l| {
+            let (stamp, rest) = l.split_once(' ')?;
+            let (word, text) = rest.split_once(' ').unwrap_or((rest, ""));
+            Some((parse_stamp(stamp)?, word.to_string(), text.to_string()))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -329,6 +442,20 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_to_a_drive_that_is_not_there_waits_and_is_reported_after_two_weeks() {
+        let d = tmp("waits");
+        let log = |lines: &[(u64, &str)]| fs::write(d.join(LOG_FILE), lines.iter().map(|(days, l)| format!("{} {l}\n", core::stamp_utc(core::now_unix() - days * 86_400))).collect::<String>()).unwrap();
+        log(&[(3, "OK pc-1 x"), (3, "COPYWAITS /usb is not there")]);
+        assert!(!long_since_copied(&d, "/usb"));
+        log(&[(20, "OK pc-1 x"), (20, "COPYWAITS /usb is not there"), (1, "OK pc-2 x"), (1, "COPIED 1 file(s) copied to nas:x.")]);
+        assert!(long_since_copied(&d, "/usb"));
+        assert!(was_copied(&d, "pc-2", "nas:x") && !was_copied(&d, "pc-1", "nas:x") && !was_copied(&d, "pc-3", "nas:x") && !was_copied(&d, "pc-2", "nas:"));
+        log(&[(20, "COPYWAITS /usb is not there"), (2, "OK pc-1 x"), (2, "COPIED 1 file(s) copied to /usb and checked.")]);
+        assert!(!long_since_copied(&d, "/usb"), "it has been copied since");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn names_and_stamps() {
         assert!(valid_name("laptop-docs_2") && valid_name("a.b"));
         for bad in ["", ".hidden", "a b", "a/b", "a\\b", "..", "x;y", &"x".repeat(61)] {
@@ -347,7 +474,7 @@ mod tests {
         fs::create_dir_all(&src).unwrap();
         fs::write(src.join("a.txt"), b"one").unwrap();
         let dir = root.join("backups");
-        let opts = |full_every| AutoOptions { dir: dir.clone(), name: "pc".into(), dirs: vec![src.clone()], incremental: true, full_every, level: 1, excludes: vec![], apps: false };
+        let opts = |full_every| AutoOptions { dir: dir.clone(), name: "pc".into(), dirs: vec![src.clone()], incremental: true, full_every, level: 1, excludes: vec![], apps: false, keep: 0, verify_days: 0, copy_to: vec![] };
         // Archive names have one-second resolution, so each finished backup is renamed to an earlier, distinct
         // time stamp (a later backup records its earlier ones by the file name they have at that moment).
         let (base, why) = choose_base(&opts(2), None);
@@ -420,7 +547,7 @@ mod tests {
     }
 
     fn opts(dir: &Path, dirs: Vec<PathBuf>) -> AutoOptions {
-        AutoOptions { dir: dir.to_path_buf(), name: "pc".into(), dirs, incremental: true, full_every: 7, level: 1, excludes: vec![], apps: false }
+        AutoOptions { dir: dir.to_path_buf(), name: "pc".into(), dirs, incremental: true, full_every: 7, level: 1, excludes: vec![], apps: false, keep: 0, verify_days: 0, copy_to: vec![] }
     }
 
     fn log_of(dir: &Path) -> String {

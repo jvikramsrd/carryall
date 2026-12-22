@@ -38,6 +38,13 @@ pub struct State {
     open_keys: bool,
     open_apps: bool,
     open_more: bool,
+    /// Free space on the drive of the backup folder, looked up now and then on another thread (a network drive may
+    /// take its time to answer).
+    free: Option<(PathBuf, Option<u64>)>,
+    free_rx: Option<Receiver<(PathBuf, Option<u64>)>>,
+    free_at: Option<std::time::Instant>,
+    /// Screenshots show a made-up number.
+    free_fixed: bool,
 }
 
 fn is_secret(s: &SavedSource) -> bool {
@@ -63,12 +70,49 @@ impl State {
             open_keys: false,
             open_apps: false,
             open_more: false,
+            free: None,
+            free_rx: None,
+            free_at: None,
+            free_fixed: false,
         }
+    }
+
+    pub fn demo_free(&mut self, dir: PathBuf, bytes: u64) {
+        self.free = Some((dir, Some(bytes)));
+        self.free_rx = None;
+        self.free_fixed = true;
+    }
+
+    /// Bytes free where the next backup goes, when known.
+    pub fn free(&self, s: &Settings) -> Option<u64> {
+        self.free.as_ref().filter(|f| Some(&f.0) == s.out_dir.as_ref()).and_then(|f| f.1)
+    }
+
+    fn poll_free(&mut self, ctx: &Context, s: &Settings) -> bool {
+        if let Some(Ok(f)) = self.free_rx.as_ref().map(|rx| rx.try_recv()) {
+            self.free = Some(f);
+            self.free_rx = None;
+            return true;
+        }
+        let Some(dir) = s.out_dir.clone().filter(|_| !self.free_fixed) else { return false };
+        let old = self.free.as_ref().is_none_or(|f| f.0 != dir) || self.free_at.is_none_or(|t| t.elapsed().as_secs() >= 10);
+        if old && self.free_rx.is_none() {
+            self.free_at = Some(std::time::Instant::now());
+            let (tx, rx) = channel();
+            self.free_rx = Some(rx);
+            let c = ctx.clone();
+            std::thread::spawn(move || {
+                let free = crate::space::free(&dir);
+                let _ = tx.send((dir, free));
+                c.request_repaint();
+            });
+        }
+        false
     }
 
     /// Collect finished folder-size scans and start the ones still missing. True if anything changed.
     pub fn poll(&mut self, ctx: &Context, s: &Settings) -> bool {
-        let mut changed = false;
+        let mut changed = self.poll_free(ctx, s);
         let key = s.excludes.join("\n");
         if key != self.ex_key {
             // Exclusions changed: every estimate is stale.
@@ -218,18 +262,54 @@ impl App {
         // ---- destination
         widgets::card(ui, |ui| {
             widgets::card_title(ui, "Save to", Some("A new file is created each time. Older backups are never overwritten."));
+            let found = self.copies.found.clone().unwrap_or_default();
+            // the deepest place the folder is in: a drive can be opened inside the home folder
+            let dir = self.settings.out_dir.clone().unwrap_or_default();
+            let chosen = found.places.iter().filter(|x| dir.starts_with(&x.path)).max_by_key(|x| x.path.components().count()).map(|x| x.path.clone());
+            let mut pick: Option<PathBuf> = None;
+            for x in &found.places {
+                let on = chosen.as_ref() == Some(&x.path);
+                if widgets::radio_row(ui, on, x.problem.is_none(), super::copies_page::place_icon(x.spot.kind), &x.name, &super::copies_page::place_text(x, false)) && !on {
+                    pick = Some(x.folder());
+                }
+            }
+            for u in &found.unopened {
+                ui.label(RichText::new(format!("{u} is plugged in but not opened. Click it once in your file manager, and it appears here.")).size(12.5).color(p.warn));
+            }
+            ui.add_space(4.0);
             ui.horizontal(|ui| {
                 let shown = self.settings.out_dir.as_ref().map(|d| util::short_path(d)).unwrap_or_else(|| "No folder chosen".into());
-                ui.label(RichText::new(util::truncate_start(&shown, 60)).color(p.text));
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    ui.label(RichText::new(widgets::fit_path(ui, &shown, 190.0)).color(p.text));
+                    if let Some(free) = self.backup.free(&self.settings) {
+                        ui.label(RichText::new(format!("{} free", core::human(free))).size(12.5).color(p.muted));
+                    }
+                });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if widgets::button_i(ui, "Change…", Btn::Secondary, true, Some(Icon::Folder)).clicked() {
-                        if let Some(f) = rfd::FileDialog::new().pick_folder() {
-                            self.settings.out_dir = Some(f);
-                            let _ = self.settings.save();
-                        }
+                    if widgets::button_i(ui, "Another folder…", Btn::Secondary, true, Some(Icon::Folder)).clicked() {
+                        pick = rfd::FileDialog::new().pick_folder();
                     }
                 });
             });
+            if let Some(d) = pick {
+                self.settings.out_dir = Some(d);
+                let _ = self.settings.save();
+                self.copies.refresh();
+            }
+            let here = found.places.iter().find(|x| chosen.as_ref() == Some(&x.path)).map(|x| x.spot.clone()).unwrap_or_default();
+            if found.same_drive(&here) {
+                ui.label(RichText::new("This is the same drive your files are on. It helps when you delete something by mistake, but not when the drive breaks. A USB drive is safer.").size(12.5).color(p.warn));
+            } else if here.kind == crate::drives::Kind::Online && !self.backup.encrypt {
+                ui.label(RichText::new("This folder goes to the internet. Switch on the password below, or the company that stores it can read your files.").size(12.5).color(p.warn));
+            }
+            if !self.settings.copies.is_empty() {
+                let names: Vec<&str> = self.settings.copies.iter().map(|c| c.name.as_str()).collect();
+                ui.label(RichText::new(format!("Then copied to: {}.", names.join(", "))).size(12.5).color(p.muted));
+                if !self.backup.encrypt && self.settings.copies.iter().any(|c| c.spot.kind == crate::drives::Kind::Online || !crate::copies::is_folder(&c.to)) {
+                    ui.label(RichText::new("Only encrypted backups go online. Without a password, those copies are left out.").size(12.5).color(p.warn));
+                }
+            }
         });
 
         // ---- protection & options
@@ -304,6 +384,23 @@ impl App {
         });
         self.backup.open_more = open;
 
+        widgets::card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_max_width((ui.available_width() - 130.0).max(120.0));
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    ui.label(RichText::new("Do this automatically").font(theme::font_h(17.0)).color(p.text));
+                    ui.label(RichText::new("Every day or every week, without having to think of it.").size(12.5).color(p.muted));
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if widgets::button_i(ui, "Set up", Btn::Secondary, true, Some(Icon::Clock)).clicked() {
+                        self.settings_state.open_schedule();
+                        go_settings = true;
+                    }
+                });
+            });
+        });
+
         if go_settings {
             self.go(ctx, super::Page::Settings);
         }
@@ -314,7 +411,8 @@ impl App {
         for (n, &i) in rows.iter().enumerate() {
             let s = &mut self.settings.sources[i];
             ui.horizontal(|ui| {
-                widgets::checkbox(ui, &mut s.on);
+                let r = widgets::checkbox(ui, &mut s.on);
+                widgets::ticked(&r, s.on, s.label.trim_start_matches("Keys - "));
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     ui.label(RichText::new(s.label.trim_start_matches("Keys - ")).font(theme::font_sb(14.0)).color(if s.on { p.text } else { p.muted }));
@@ -361,6 +459,7 @@ impl App {
         } else {
             None
         };
+        let tight = self.backup.free(&self.settings).filter(|&f| !self.settings.incremental && !counting && f < bytes);
         let mut go_backup = false;
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
@@ -368,6 +467,7 @@ impl App {
                 ui.label(RichText::new(format!("{} folder{} selected", chosen_n, if chosen_n == 1 { "" } else { "s" })).font(theme::font_sb(14.0)).color(p.text));
                 match problem {
                     Some(m) => ui.label(RichText::new(m).size(12.5).color(p.warn)),
+                    None if tight.is_some() => ui.label(RichText::new(format!("{}, but only {} free. It fits only if the files compress well.", core::human(bytes), core::human(tight.unwrap_or(0)))).size(12.5).color(p.warn)),
                     None if counting => ui.label(RichText::new(format!("{} so far…", core::human(bytes))).size(12.5).color(p.muted)),
                     None => ui.label(RichText::new(format!("{} · {} before compression", core::count_files(files), core::human(bytes))).size(12.5).color(p.muted)),
                 };
@@ -386,10 +486,19 @@ impl App {
     pub(super) fn start_backup(&mut self, ctx: &Context) {
         let sources: Vec<Source> = self.settings.sources.iter().filter(|s| s.on).map(|s| Source { label: s.label.clone(), path: s.path.clone(), excludes: s.excludes.clone() }).collect();
         let Some(dir) = self.settings.out_dir.clone() else { return };
-        if let Err(e) = std::fs::create_dir_all(&dir) {
-            self.toast(ctx, Tone::Err, format!("Can't use that folder: {e}"));
-            return;
+        // Only the last folder is made: when the one above it is missing, the drive is not connected, and making the
+        // whole path would quietly fill this computer's own drive.
+        if !dir.is_dir() {
+            if dir.parent().is_some_and(|p| !p.is_dir()) {
+                self.toast(ctx, Tone::Err, "The backup folder isn't there. Is its drive connected?");
+                return;
+            }
+            if let Err(e) = std::fs::create_dir(&dir) {
+                self.toast(ctx, Tone::Err, format!("Can't use that folder: {e}"));
+                return;
+            }
         }
+        let copies: Vec<crate::copies::CopyPlace> = self.settings.copies.iter().filter(|c| std::path::Path::new(&c.to) != dir).cloned().collect();
         let enc = self.backup.encrypt;
         let host = hostname::get().ok().and_then(|h| h.into_string().ok()).unwrap_or_else(|| "pc".into());
         let out = dir.join(format!("backup-{host}-{}.tar.zst{}", util::stamp(), if enc { ".enc" } else { "" }));
@@ -409,7 +518,14 @@ impl App {
             if incremental {
                 job.log(why);
             }
-            core::backup(&BackupOptions { sources, out, password, level, excludes, apps: inv, base }, job)
+            let archive = out.clone();
+            let mut r = core::backup(&BackupOptions { sources, out, password: password.clone(), level, excludes, apps: inv, base }, job)?;
+            // stopping now only leaves out copies: the backup itself is finished, and is reported
+            if let Err(e) = super::copies_page::send(&archive, password.as_deref(), &copies, &mut r, job) {
+                r.message.push_str(&format!(" The copies were not finished: {e:#}."));
+                r.warnings += 1;
+            }
+            Ok(r)
         });
     }
 }

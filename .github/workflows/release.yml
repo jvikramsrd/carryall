@@ -1,0 +1,201 @@
+name: Release
+
+# Pushing a version tag (v0.1.4) builds every download from that commit, writes SHA256SUMS, records where the files
+# came from (a signed provenance attestation), and leaves a DRAFT release for a person to read and publish.
+#
+#   Anyone can then check a download:  gh attestation verify <file> --repo jvikramsrd/carryall
+#
+# Two more signatures are added once the owner has set them up, and skipped until then (docs/SIGNING.md):
+#   - the Windows program, by SignPath: variables SIGNPATH_ORGANIZATION_ID, SIGNPATH_PROJECT, SIGNPATH_POLICY and the
+#     secret SIGNPATH_API_TOKEN
+#   - the Linux packages and SHA256SUMS, with a GPG key: secrets GPG_PRIVATE_KEY and GPG_PASSPHRASE
+# Keep the secrets in the environment called "release", limited to version tags and with yourself as the reviewer.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - id: v
+        name: The tag must be the version in Cargo.toml
+        run: |
+          v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          [ "$GITHUB_REF_NAME" = "v$v" ] || { echo "The tag is $GITHUB_REF_NAME, but Cargo.toml says $v"; exit 1; }
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+  # AlmaLinux 9 has glibc 2.34, so the program also runs on newer distributions.
+  linux:
+    needs: version
+    runs-on: ubuntu-latest
+    container: almalinux:9
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - run: dnf install -y epel-release && dnf install -y gcc git rpm-build dpkg
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - run: cargo test --locked --release
+      - run: cargo build --locked --release
+      - run: |
+          packaging/deb/build-deb.sh target/release/carryall dist "$VERSION"
+          packaging/rpm/build-rpm.sh target/release/carryall dist "$VERSION"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-linux
+          path: dist/*
+          if-no-files-found: error
+
+  arch:
+    needs: version
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    steps:
+      - run: pacman -Syu --noconfirm git rust
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: makepkg (it refuses to run as root)
+        run: |
+          useradd -m builder
+          chown -R builder .
+          cd packaging/arch
+          runuser -u builder -- env PKGDEST="$PWD/out" makepkg
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-arch
+          path: packaging/arch/out/*.pkg.tar.zst
+          if-no-files-found: error
+
+  static-cli:
+    needs: version
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+          targets: x86_64-unknown-linux-musl
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: cargo build --locked --release --no-default-features --target x86_64-unknown-linux-musl
+      - run: mkdir dist && cp target/x86_64-unknown-linux-musl/release/carryall "dist/carryall-cli-$VERSION-linux-x86_64"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-static
+          path: dist/*
+          if-no-files-found: error
+
+  windows:
+    needs: version
+    runs-on: windows-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      CARRYALL_RELEASE: "1"
+    outputs:
+      unsigned: ${{ steps.up.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - run: cargo test --locked --release
+      - run: cargo build --locked --release
+      - shell: bash
+        run: mkdir dist && cp target/release/carryall.exe "dist/carryall-$VERSION-windows-x86_64.exe"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        id: up
+        with:
+          name: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' && 'unsigned-windows' || 'release-windows' }}
+          path: dist/*
+          if-no-files-found: error
+
+  sign-windows:
+    needs: windows
+    if: vars.SIGNPATH_ORGANIZATION_ID != ''
+    runs-on: windows-latest
+    environment: release
+    permissions:
+      contents: read
+      actions: read # SignPath checks which build the file came from
+    steps:
+      - uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY }}
+          github-artifact-id: ${{ needs.windows.outputs.unsigned }}
+          output-artifact-directory: signed
+          # a person approves every release at SignPath first
+          wait-for-completion-timeout-in-seconds: 10800
+      - name: The signature must be there and valid
+        shell: pwsh
+        run: |
+          $files = @(Get-ChildItem signed -Filter *.exe)
+          if ($files.Count -ne 1) { throw "expected one program, found $($files.Count)" }
+          $s = Get-AuthenticodeSignature $files[0].FullName
+          if ($s.Status -ne 'Valid') { throw "$($files[0].Name): $($s.Status) $($s.StatusMessage)" }
+          "$($files[0].Name) is signed by $($s.SignerCertificate.Subject)"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-windows
+          path: signed/*
+          if-no-files-found: error
+
+  publish:
+    needs: [linux, arch, static-cli, windows, sign-windows]
+    # signing for Windows may be skipped, but nothing may have failed
+    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && needs.linux.result == 'success' && needs.arch.result == 'success' && needs.static-cli.result == 'success' && needs.windows.result == 'success' }}
+    runs-on: ubuntu-latest
+    environment: release
+    # only this job can write and has the key, and it runs none of the project's code
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist
+      - name: Sign the Linux packages (only when there is a key)
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+        run: |
+          [ -n "$GPG_PRIVATE_KEY" ] || { echo "There is no signing key, so the packages stay unsigned."; exit 0; }
+          command -v rpmsign >/dev/null || { sudo apt-get update && sudo apt-get install -y rpm; }
+          export GNUPGHOME="$RUNNER_TEMP/gnupg"
+          mkdir -m 700 "$GNUPGHOME"
+          trap 'gpgconf --kill gpg-agent; rm -rf "$GNUPGHOME"' EXIT
+          printf '%s' "$GPG_PASSPHRASE" > "$GNUPGHOME/pass"
+          printf '%s\n' "$GPG_PRIVATE_KEY" | gpg --batch --import
+          key=$(gpg --batch --list-secret-keys --with-colons | awk -F: '$1 == "fpr" { print $10; exit }')
+          sign() { gpg --batch --yes --pinentry-mode loopback --passphrase-file "$GNUPGHOME/pass" --local-user "$key" "$@"; }
+          gpg --batch --armor --export "$key" > dist/carryall-signing-key.asc
+          rpmsign --define "__gpg $(command -v gpg)" --define "_gpg_name $key" --define "_gpg_sign_cmd_extra_args --batch --pinentry-mode loopback --passphrase-file $GNUPGHOME/pass" --addsign dist/*.rpm
+          rpm --define "_dbpath $GNUPGHOME/rpmdb" --import dist/carryall-signing-key.asc
+          rpm --define "_dbpath $GNUPGHOME/rpmdb" --checksig dist/*.rpm | tee "$GNUPGHOME/check"
+          ! grep -qv 'signatures OK' "$GNUPGHOME/check"
+          for f in dist/*.pkg.tar.zst dist/*.deb; do sign --detach-sign "$f"; done
+          (cd dist && sha256sum -- * > ../SHA256SUMS) && mv SHA256SUMS dist/
+          sign --armor --detach-sign dist/SHA256SUMS
+          gpg --batch --verify dist/SHA256SUMS.asc dist/SHA256SUMS
+      - run: cd dist && { [ -f SHA256SUMS ] || { sha256sum -- * > ../SHA256SUMS && mv ../SHA256SUMS .; }; } && cat SHA256SUMS
+      - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        with:
+          subject-checksums: dist/SHA256SUMS
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "Carryall $GITHUB_REF_NAME" --generate-notes

@@ -18,7 +18,10 @@ anything by itself.**
 - **Apps**: records what's installed (winget, the Windows app list, apt, dnf, pacman and the AUR, zypper, apk, xbps,
   portage, nix, flatpak, snap, Homebrew, Chocolatey, Scoop) and keeps it as a readable list, with a note where an app
   needs a licence or sign-in again and where its settings live. Planning an install elsewhere is optional.
-- **Private**: optional password encryption (Argon2id + XChaCha20-Poly1305).
+- **Careful**: preview a restore before anything is written, or bring back a single file. Free space is checked first.
+- **Private**: optional password encryption (Argon2id + XChaCha20-Poly1305). A schedule can keep its password in the
+  system's own password store.
+- **Elsewhere too**: copy encrypted backups to SFTP, S3, WebDAV or a cloud drive through [rclone](https://rclone.org).
 - **Trustworthy**: every file is SHA-256 checksummed; verify and restore detect corruption.
 - **Pleasant**: a native GUI with progress, speed and time remaining, drag-and-drop, light and pitch-dark themes.
 - **Scriptable**: the same engine runs headless from the command line, including a GUI-free static Linux build.
@@ -34,6 +37,10 @@ anything by itself.**
 | ![Apps](docs/screenshots/05-apps.png) | ![Optional install plan](docs/screenshots/06-apps-install.png) |
 | **Settings, with automatic backups** | **Dark theme** |
 | ![Settings](docs/screenshots/08-settings.png) | ![Dark theme](docs/screenshots/09-home-dark.png) |
+| **Restore single files** | **Preview a restore** |
+| ![Restore single files](docs/screenshots/11-restore-files.png) | ![Preview](docs/screenshots/12-restore-preview.png) |
+| **Remove old backups** | |
+| ![Remove old backups](docs/screenshots/13-clean-up.png) | |
 
 *Screens rendered by the app itself with sample data (see [Development](#development)).*
 
@@ -49,6 +56,13 @@ Download from the [latest release](https://github.com/jvikramsrd/carryall/releas
 | Fedora, RHEL, AlmaLinux, Rocky, openSUSE | `carryall-<version>-1.el9.x86_64.rpm` | `sudo dnf install ./carryall-<version>-1.el9.x86_64.rpm`, or on openSUSE `sudo zypper --no-gpg-checks install ./carryall-<version>-1.el9.x86_64.rpm` (the packages are unsigned) |
 | Arch, Omarchy, Manjaro, EndeavourOS | build the package from this repository | `git clone https://github.com/jvikramsrd/carryall && cd carryall/packaging/arch && makepkg -si` (needs `base-devel`; `makepkg -s` installs Rust for you) |
 | NixOS, Nix | not packaged yet | use the static command-line build below, or `cargo build --release` |
+
+Releases after 0.1.3 are built by GitHub from the tagged source (`.github/workflows/release.yml`), and GitHub signs a
+record of that. With the [GitHub CLI](https://cli.github.com) you can check that a file really came from there:
+
+```sh
+gh attestation verify carryall_<version>_amd64.deb --repo jvikramsrd/carryall
+```
 
 **Which version has what.** This page describes the source on the `main` branch. A release file's name tells you its
 version; `carryall --version` prints it. **v0.1.0 does not have incremental or automatic backups, and it has a restore
@@ -97,7 +111,7 @@ packaging/rpm/build-rpm.sh target/release/carryall dist 0.1.3     # needs rpmbui
 
 1. **On the old computer**: *Back up*, keep **Include the list of installed apps** ticked, and set a password if the
    file will travel on a USB stick or cloud drive. Copy the single archive file across.
-2. **On the new computer**: open Carryall, then **Verify** the archive and **Restore** your files. Restore also
+2. **On the new computer**: open Carryall, then use **Check a backup** on the archive and **Restore** your files. Restore also
    saves **Apps from \<old computer\>.md** next to them (untick *Save the list of apps with my files* to skip it): a plain
    list of what was installed, grouped by kind, that you can open in any text editor.
 3. **Optional, only if you want help installing**: on the *Apps* page choose *A backup*, pick the same archive, then
@@ -130,8 +144,7 @@ How it works, and what to know:
   backups next to the file you give it; if they are somewhere else, point at them with `--base FOLDER` (or *Look in
   another folder…* in the app). If one is missing, restore stops *before writing anything* and names the missing file.
   **Keep the files of a chain together, and do not delete or rename an earlier backup that a later one needs.**
-- **Carryall never deletes your backups.** Nothing prunes old ones, so storage grows; once a new full backup exists you
-  can remove the older chain by hand.
+- **Nothing is deleted unless you ask.** See [Removing old backups](#removing-old-backups).
 - **Encrypted chains** use one password for every backup in the chain. Verify and restore check the whole chain, and
   damage in an earlier backup is reported (and stops a restore) like damage in the newest one.
 - **How "changed" is decided.** A file counts as unchanged when its size and its modification time (to the second) are
@@ -166,11 +179,15 @@ lock file so two runs never overlap.
 
 What to know:
 
-- **Encryption without anyone to type a password** needs a password file: a text file whose first line is the password,
+- **Encryption without anyone to type a password.** Easiest is the system's password store (GNOME Keyring, KWallet or
+  Windows Credential Manager): choose *With a password* in Settings, or add `-p` to `schedule add` and type it. On Linux
+  this needs `secret-tool` (package `libsecret-tools` or `libsecret`), and the store is only open while you are signed
+  in. Keep the password somewhere else as well: a new computer does not have that store.
+- **Or a password file**, which also works while nobody is signed in: a text file whose first line is the password,
   readable only by you (`chmod 600`; on Linux Carryall refuses a file that others can read). Carryall stores the file's
   *path* in the schedule, never the password. Anyone who can read that file can open those backups, so keep it in your
-  home folder. A schedule is refused when `CARRYALL_PASSWORD` is set but no password file was given, and a schedule
-  without a password file says plainly that its backups will **not** be encrypted.
+  home folder. A schedule is refused when `CARRYALL_PASSWORD` is set but neither of the two was given, and a schedule
+  without a password says plainly that its backups will **not** be encrypted.
 - **Failures are logged and shown.** Every run, including one that cannot start (a missing source folder or unplugged
   drive, a missing backup drive, an unreadable password file), leaves a line in `carryall-auto.log`, a failure also
   shows a desktop notice (Windows toast, or `notify-send` on Linux; at most once per 12 hours for the same backup
@@ -189,6 +206,75 @@ What to know:
 - On Windows the task runs only while you are signed in. `schedule remove` also removes the empty `Carryall` folder in
   Task Scheduler once the last task is gone.
 
+### Checked, copied and cleaned up after each run
+
+All three are off on the command line until you ask for them. The form in Settings suggests a weekly check.
+
+```sh
+carryall schedule add docs --dir ~/Backups -p --verify-days 7 --copy-to nas:backups --keep 5 ~/Documents
+```
+
+- `--verify-days 7` reads the newest backup (and those it builds on) again when the last check is 7 days old. If a
+  backup has gone bad you get a notice, and the next run makes a new full backup instead of building on the bad one.
+- `--copy-to nas:backups` copies each new backup, and those it needs, with `rclone`. Set the destination up yourself with
+  `rclone config`; Carryall never sees that login. `--copy-to /run/media/me/STICK/backups` copies to another drive, and you
+  can give several. A drive that is not connected is skipped; you get a notice when that has lasted two weeks. **Only
+  encrypted backups are copied online**, and a file that is already
+  there is never changed or deleted. `carryall push` and `carryall pull` do the same by hand.
+- `--keep 5` removes older sets, but only after the backup, the copy and the check all went well.
+
+### Removing old backups
+
+A *set* is a full backup and the incremental ones built on it. Carryall keeps or removes whole sets, so what stays can
+always be restored. If it cannot read one of the backups it stops and deletes nothing.
+
+```sh
+carryall clean ~/Backups --name docs --keep 5         # shows what would go, deletes nothing
+carryall clean ~/Backups --name docs --keep 5 --yes   # deletes it, for good
+```
+
+In the app: **History → Remove old backups**. Copies made with `--copy-to` are never removed for you; `carryall clean`
+also works on the folder of a copy.
+
+## Safe copies: the 3-2-1 rule
+
+One backup on the drive it protects is lost with that drive. The [3-2-1 rule](https://www.cisa.gov/back-business-data) is
+the usual advice: **3** copies of your files (the originals count), on **2** kinds of storage, with **1** of them
+somewhere else. *Home* and *Safe copies* show how your newest backup stands, and what is still missing.
+
+![Safe copies](docs/screenshots/14-safe-copies.png)
+
+- **USB drives, memory cards, other disks and network folders** appear by themselves when they are connected. Press *Keep
+  a copy here*, and every new backup is also copied to a folder `Carryall backups` on it. Each copy is read back and
+  compared. A drive that is not connected is skipped, and never "found" as an empty folder on this computer's own drive.
+- **Google Drive, OneDrive, Dropbox and Nextcloud folders** appear when their own program is set up on this computer. That
+  is the easiest way to get a copy out of the house. Carryall puts the file there; the other program uploads it, and
+  Carryall cannot see when that is finished.
+- **Online accounts without such a program** (Google Drive on Linux, for example) work through
+  [rclone](https://rclone.org). *Sign in to Dropbox* and *Sign in to OneDrive* open your browser. Google Drive needs
+  [your own client ID](https://rclone.org/drive/#making-your-own-client-id) first, because rclone's shared one stops
+  working during 2026. Carryall never sees any of these logins.
+- **Only encrypted backups go online**, to online folders as well as to accounts.
+- **What counts:** two copies on one physical disk count as one, also when they are on different partitions. A server or
+  a drive counts as "somewhere else" only when you say so, because it may be in the next room. When the system does not
+  say what a folder is on, it is not counted as other storage.
+
+```sh
+carryall drives                                       # what was found, and what is on the same drive as your files
+carryall push backup.tar.zst "/run/media/me/STICK/Carryall backups"
+```
+
+## Restoring one file, and looking first
+
+```sh
+carryall list    backup.tar.zst.enc --find budget                              # what is in there
+carryall restore backup.tar.zst.enc ~/restored --path "Documents/Budget.xlsx"  # one file, or a folder
+carryall restore backup.tar.zst.enc ~ --standard --preview                     # new, replaced, unchanged; writes nothing
+```
+
+In the app: *Restore → Single files*, and the **Preview** button. A restore that would not fit on the drive stops
+before it writes anything (`--ignore-space` overrides that).
+
 ## Keys and app data
 
 SSH keys, GPG, Claude (`~/.claude`, `~/.claude.json`, the desktop app's MCP settings), Codex, AWS, Kubernetes,
@@ -199,6 +285,8 @@ GitHub CLI, git settings and credentials, npm and Docker logins can travel with 
 - Restoring with "this computer's own folders" (`--standard`) puts each one back where its program looks for it.
 - On Linux they are restored readable only by you (600, new folders 700), so ssh accepts keys that came from Windows.
 - A different key or login already there is never replaced: the backed-up one is saved beside it, as `id_ed25519 (1)`.
+- Keys found in an *unencrypted* archive (which Carryall never makes) go to the destination folder, not their real places.
+- An unencrypted backup of a larger folder that contains keys, such as your whole home folder, is made with a warning.
 - Logins that an app keeps in the system's own password store (Windows Credential Manager, GNOME Keyring) are not
   files, so they are not included. Sign in again for those.
 
@@ -289,15 +377,16 @@ with the id of a built-in app replaces it; an entry that fails the checks is ski
 
 | Page | What it does |
 |---|---|
-| Home | Status of your latest backup and shortcuts |
+| Home | Status of your latest backup, how safe it is (3-2-1), the last check, free space on the backup drive, and shortcuts |
 | Back up | Pick folders (live size estimates), settings of your apps, destination, password, compression, app list, incremental |
-| Restore | Choose which folders to bring back, where to put them, what to do with existing files (overwrite, skip, keep both), and whether to save the list of apps from the old computer |
+| Restore | Choose which folders or single files to bring back, preview what would happen, where to put them, what to do with existing files (overwrite, skip, keep both), and whether to save the list of apps from the old computer |
+| Safe copies | The 3-2-1 rule for your newest backup, the drives and online folders found here, and the places that get a copy of every backup |
 | Apps | See the apps from this computer, a backup or a saved list, and save or copy the list. An optional section plans and scripts installing them elsewhere |
-| Verify | Check an archive end to end without extracting it |
-| History | Your backups, with Restore, Verify, Show in folder and Remove |
-| Settings | Theme, backup defaults, automatic backups, skipped files, the default restore behaviour, and your stored data (history) |
+| Check a backup | Check an archive end to end without extracting it |
+| History | Your backups, with Restore, Check, Show in folder and Remove from list, and *Remove old backups* |
+| Settings | Theme, text size, backup defaults, automatic backups, skipped files, the default restore behaviour, and your stored data (history) |
 
-Shortcuts: `Ctrl+1`…`Ctrl+7` switch pages, `F1` shows all shortcuts, `Esc` closes dialogs. Drop a folder on the
+Shortcuts: `Ctrl+1`…`Ctrl+8` switch pages, `F1` shows all shortcuts, `Esc` closes dialogs. Drop a folder on the
 window to back it up, an archive to restore or verify it, or an app list `.json` to plan from it.
 
 Backups skip `node_modules`, `.git`, `__pycache__`, `.cache`, temporary files and similar by default; change that in
@@ -309,13 +398,21 @@ Settings or with `--exclude`.
 carryall backup  OUT.tar.zst DIR [DIR…] [--no-apps] [--level 1-19] [-x PATTERN] [--no-default-excludes]
                  [--incremental EARLIER_BACKUP [--full-every N]] [--app-settings] [--keys]
 carryall restore ARCHIVE DEST [--standard] [--only LABEL] [--conflict overwrite|skip|keep-both] [--no-app-list] [--base FOLDER]
+                 [--path FILE_OR_FOLDER] [--preview] [--ignore-space]
+carryall list    ARCHIVE [--find TEXT]        # every file in a backup
 carryall verify  ARCHIVE [--base FOLDER]
 carryall info    ARCHIVE                      # what is inside: folders, size, source OS, app list, earlier backups needed
 carryall checklist                            # steps that usually follow a restore on this computer (Carryall never runs them)
 
 carryall auto-backup --dir BACKUPS [--name NAME] [--no-incremental] [--full-every N] DIR [DIR…]     # one automatic backup (what a schedule runs)
+                 [--keep N] [--verify-days N] [--copy-to FOLDER|REMOTE:FOLDER]…                             # also for schedule add
 carryall schedule add NAME --dir BACKUPS [--every hourly|daily|mon…sun] [--at HH:MM] [--password-file FILE] DIR [DIR…]
 carryall schedule list | remove NAME
+carryall clean   BACKUPS --name NAME --keep N [--yes]   # remove old sets; without --yes it only shows them
+carryall drives                               # drives and online folders a backup could be kept on
+carryall push    ARCHIVE FOLDER|REMOTE:FOLDER # copy a backup, and those it needs, to another drive or online
+carryall pull    REMOTE:FOLDER BACKUPS        # bring the backups back
+carryall password set|check|remove NAME       # a password in the system's password store, used with --keyring NAME
 
 carryall apps managers                        # package managers found on this computer
 carryall apps scan   [-o apps.json] [--all]   # list installed apps
@@ -327,8 +424,9 @@ carryall apps check  --manager apt            # does every catalog package exist
 ```
 
 Target presets: `windows`, `apt`, `dnf`, `pacman`, `omarchy` (pacman, the AUR through `yay` or `paru`, and Flatpak),
-`zypper`, `apk`, `xbps`, `portage`, `nix`, `flatpak`. Set `CARRYALL_PASSWORD` to encrypt on backup or decrypt on
-restore, verify, info and apps, or give `--password-file FILE` to read it from a file only you can read.
+`zypper`, `apk`, `xbps`, `portage`, `nix`, `flatpak`.
+**Passwords.** In a terminal Carryall asks when an archive needs one; add `-p` to `backup` to type a new one. For
+scripts use `--keyring NAME`, `--password-file FILE` (a file only you can read) or `CARRYALL_PASSWORD`.
 
 ```powershell
 # Windows → Fedora, without touching either machine until you've read the script
@@ -390,6 +488,7 @@ anything irreplaceable.
 | GUI self-test | The real GUI code path: encrypted backup → verify → restore (including the saved app list) → byte-for-byte comparison | `CARRYALL_SELFTEST=<empty dir> carryall` |
 | Linux distributions | In a throwaway machine per distro: package-manager detection, scanning real installed packages, the catalog against that distro's live repositories, dry-run and real installs from generated scripts, same-name guesses, backup/verify/restore, wrong password and truncated archive | `tests/linux/run-wsl.ps1` (WSL) or `tests/linux/run-docker.sh` (Docker) |
 | Incremental and automatic | Encrypted full → incremental → incremental chain, restore (also with a deleted file and a missing earlier backup), `--base`, damage in an earlier backup, `--full-every`, the password-file rules, four automatic runs, generated systemd units checked with `systemd-analyze verify`, a real crontab add/list/replace/remove | `tests/linux/incremental-test.sh <binary>` |
+| Preview, single files, clean-up, copies, passwords | The command line as a person uses it, with small stand-ins for `rclone` and `secret-tool` so nothing real is touched | `tests/linux/features-test.sh <binary>` |
 | Read once | Counts with `strace` how many bytes of a 64 MiB file are read during a backup (it must be 64 MiB, once) | `tests/linux/read-once-test.sh <binary>` |
 | Windows ⇄ Linux | An encrypted archive made on Windows restored on Linux and the reverse, checksums compared (needs the console build of the Windows exe, see [Command line](#command-line)) | `tests/linux/cross-os.ps1` |
 | Linux packaging | `install.sh` and `uninstall.sh` in a throwaway home | `tests/linux/packaging-test.sh` |
@@ -404,7 +503,20 @@ containers (Debian, Ubuntu, Fedora, AlmaLinux, Arch, openSUSE Tumbleweed and Alp
 
 ### What has been run
 
-Last full run: 21 December 2026, on version 0.1.2 (the release files in `dist/release-0.1.2`), on a Windows 11 PC with
+**On `main` after 0.1.3** (22 December 2026, on a Fedora 45 laptop, everything in throwaway containers):
+
+- `distro-test.sh`, no failures: Debian 13 (38 checks), Ubuntu 24.04 (38), Fedora 45 (37), AlmaLinux 9 (39), Arch (38),
+  Manjaro (38), openSUSE Tumbleweed (38) and Leap 15.6 (38), Alpine (37) and Void (38). On Gentoo only the package
+  manager detection, the app scan and `carryall checklist` were run.
+- Unit tests on Linux and, for the Windows build, under Wine (not on a real Windows PC); the GUI self-test on a virtual
+  X11 screen; `features-test.sh`, `incremental-test.sh`, `keys-test.sh`, `read-once-test.sh`, `packaging-test.sh`.
+  `schedule-limits-test.sh` without its systemd part.
+- Copies with the real `rclone` over SFTP and WebDAV to a server on the same machine, passwords in a real GNOME Keyring,
+  and the password prompts on a real terminal.
+- Not run on this version: S3 and cloud drives, KWallet, the `.deb`, `.rpm` and Arch packages, the release workflow on
+  GitHub, and anything on a real Windows PC.
+
+**The 0.1.2 release files.** Last full run: 21 December 2026, on version 0.1.2 (the release files in `dist/release-0.1.2`), on a Windows 11 PC with
 each distribution in its own WSL2 instance (real package managers, real network; the instances were reused from
 earlier runs, not recreated). Everything below was run on the 0.1.2 files. Where a result was run on an earlier build
 instead, the text says so.
@@ -529,9 +641,12 @@ The winget script dry run (10 of 10 against the real catalog) was run on 0.1.1 a
 - **Pop!_OS.** The `.deb` was tested on Debian 13 and Ubuntu 24.04, which Pop!_OS is built on, but not on Pop!_OS itself.
   **NixOS** as an operating system was not tested either: Nix was tested as a package manager on Fedora, and Carryall
   itself has no Nix package.
-- **Alpine (apk), Void (xbps), Gentoo (portage), Snap, Homebrew, Chocolatey and Scoop** have never been run on a real
-  system. Their code is covered by parser unit tests and syntax checks of the generated scripts, nothing more. The CI
-  workflow includes Alpine, but it is allowed to fail.
+- **The steps after a restore** (`carryall checklist`) were read on the distributions listed above, but the commands they
+  suggest were not run. Fedora Silverblue, Bazzite, RHEL, Mint, Pop!_OS, Omarchy, NixOS and Solus were only simulated in
+  unit tests.
+- **Gentoo installs (portage), Snap, Homebrew, Chocolatey and Scoop** have never been run on a real system. Their code is
+  covered by parser unit tests and syntax checks of the generated scripts, nothing more. Alpine and Void were run in
+  containers, not on installed systems.
 - **Real installs through winget and Flatpak.** Dry runs and availability checks were run; installing dozens of large
   apps was not.
 - **A missed run being caught up on Windows.** The catch-up setting is registered and read back, but the PC was not
@@ -561,6 +676,10 @@ The winget script dry run (10 of 10 against the real catalog) was run on 0.1.1 a
   (`xdg-desktop-portal`). The GUI has only run under WSLg. The packages were not tried on Debian 12 or Ubuntu 22.04
   (they should work: the binary needs glibc 2.34 or newer).
 - **The Windows exe on other machines.** It was built and run on one Windows 11 PC, and is not code-signed.
+- **Real USB sticks, memory cards, network shares and synced online folders.** How they are recognised is tested with a
+  pretend `/sys` and pretend settings files, and on one laptop with one internal drive. On Windows it ran only under Wine.
+- **Signing in to Dropbox, OneDrive or Google Drive**, and the signing steps of the release workflow on GitHub.
+- **A screen reader.** Every control now tells its name and state to one, but nobody has listened to it yet.
 - ARM and macOS.
 - Distribution versions other than the ones in the table. Package names change between releases, so run
   `carryall apps check --manager <name>` on yours.
@@ -589,6 +708,8 @@ Layout:
 | `src/core.rs` | Backup, restore and verify engine, including incremental chains |
 | `src/crypto.rs` | Streaming encryption |
 | `src/auto.rs`, `src/schedule.rs` | Automatic backups and the systemd, cron and Task Scheduler glue |
+| `src/cleanup.rs`, `src/remote.rs`, `src/keyring.rs` | Removing old sets, copies through rclone, the system's password store |
+| `src/device.rs` | The steps that usually follow a restore, for this computer |
 | `src/apps.rs` | Reads installed apps from each package manager |
 | `src/catalog.rs`, `data/catalog.json` | App catalog: identifiers per package manager, alternatives, licence notes, settings folders, your own entries |
 | `src/plan.rs` | Readable app list, migration plan, same-name guesses, availability checks, script generation |
@@ -603,11 +724,13 @@ Some earlier limitations are gone; the ones below are real and are not something
 
 - **Backups of the same folder.** Incremental backups tell a file changed by its size and modification time, not by
   reading it, so an edit that keeps both unchanged is missed until the next full backup. A chain has to be kept
-  together, and old backups are never deleted for you.
+  together.
 - **Automatic backups** need the computer to be on (systemd and Windows catch up on a missed run, cron does not), run on
-  Windows only while you are signed in, never delete old backups (disk space is yours to watch), and need the program
-  to stay where it was when the schedule was made. An encrypted schedule needs a password file that anyone who can read
-  it can use.
+  Windows only while you are signed in, and need the program to stay where it was when the schedule was made. A password
+  in the system's store is only there while you are signed in; a password file can be used by anyone who can read it.
+- **Old backups pile up** unless you set how many to keep. Copies elsewhere are never removed for you.
+- **The Windows program is not code-signed, and the packages have no GPG signature.** The release workflow can add both
+  once the owner has set up an account and a key: see [docs/SIGNING.md](docs/SIGNING.md).
 - **The app catalog covers 93 popular apps** (plus the ones you add yourself). For anything else Carryall can only
   offer a same-name package that may be a different program, or leave it for you under "Not recognised".
 - **Memory grows with the number of files.** Carryall keeps a record for each file until the archive is written, so a

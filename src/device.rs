@@ -12,18 +12,19 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 /// Which family of package manager this computer uses.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Family {
     Windows,
     Apt,
     Dnf,
     Pacman,
     Zypper,
+    #[default]
     Other,
 }
 
 /// What Carryall can tell about this computer.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Profile {
     pub windows: bool,
     pub distro_id: String,
@@ -35,8 +36,26 @@ pub struct Profile {
     pub laptop: bool,
     /// Linux: an NVIDIA graphics card is on the PCI bus.
     pub nvidia: bool,
-    /// Linux: a Windows partition is here (EFI boot files for Windows, or an NTFS volume is mounted).
+    /// Linux: a Windows partition is here (a partition only Windows makes, its boot files, or a mounted NTFS volume).
     pub windows_partitions: bool,
+    /// Based on Ubuntu (Mint, Pop!_OS, Zorin and others), or Ubuntu itself.
+    pub ubuntu_based: bool,
+    /// Arch with the Omarchy desktop, which updates itself in its own way.
+    pub omarchy: bool,
+    /// One read-only image: Fedora Silverblue, Kinoite, Bazzite and others.
+    pub image_based: bool,
+    pub systemd: bool,
+    pub uefi: bool,
+    pub selinux: bool,
+    pub has_fwupd: bool,
+    // what is already set up, so nobody is told to do it again
+    pub has_flatpak: bool,
+    pub has_flathub: bool,
+    pub has_rpmfusion: bool,
+    pub has_epel: bool,
+    pub has_aur_helper: bool,
+    pub has_multilib: bool,
+    pub nvidia_works: bool,
 }
 
 /// One step on the list.
@@ -94,7 +113,24 @@ pub fn detect() -> Profile {
     // Inside WSL the hardware belongs to Windows: WSL shows the host's battery, and the graphics driver is
     // Windows'. So only Windows' own steps apply to the hardware, and the Linux hardware checks are skipped.
     let linux_hardware = !windows && !wsl;
+    let text = |p: &str| fs::read_to_string(p).unwrap_or_default();
+    let there = |p: &str| Path::new(p).exists();
+    let on_path = |program: &str| std::env::var_os("PATH").is_some_and(|v| std::env::split_paths(&v).any(|d| d.join(program).is_file()));
     Profile {
+        ubuntu_based: d.id == "ubuntu" || d.id_like.iter().any(|l| l == "ubuntu"),
+        omarchy: d.name.contains("Omarchy"),
+        image_based: !windows && apps::image_based(),
+        systemd: there("/run/systemd/system"),
+        uefi: linux_hardware && there("/sys/firmware/efi"),
+        selinux: !windows && there("/sys/fs/selinux/enforce"),
+        has_fwupd: linux_hardware && on_path("fwupdmgr"),
+        has_flatpak: !windows && on_path("flatpak"),
+        has_flathub: !windows && (has_flathub(&text("/var/lib/flatpak/repo/config")) || dirs::data_dir().is_some_and(|h| has_flathub(&fs::read_to_string(h.join("flatpak/repo/config")).unwrap_or_default()))),
+        has_rpmfusion: there("/etc/yum.repos.d/rpmfusion-free.repo"),
+        has_epel: there("/etc/yum.repos.d/epel.repo"),
+        has_aur_helper: !windows && (on_path("yay") || on_path("paru")),
+        has_multilib: has_multilib(&text("/etc/pacman.conf")),
+        nvidia_works: linux_hardware && there("/proc/driver/nvidia/version"),
         windows,
         distro_name: if d.name.is_empty() { std::env::consts::OS.to_string() } else { d.name.clone() },
         family: family_of(&d, windows),
@@ -102,7 +138,7 @@ pub fn detect() -> Profile {
         wsl,
         laptop: if windows { windows_has_battery() } else { linux_hardware && linux_has_battery() },
         nvidia: linux_hardware && linux_has_nvidia(),
-        windows_partitions: linux_hardware && (Path::new("/boot/efi/EFI/Microsoft").is_dir() || has_ntfs_mount(&fs::read_to_string("/proc/mounts").unwrap_or_default())),
+        windows_partitions: linux_hardware && linux_has_windows(),
     }
 }
 
@@ -193,6 +229,27 @@ fn linux_has_nvidia() -> bool {
     })
 }
 
+/// Several distros (Fedora among them) let only root look into the EFI partition, so its files alone would miss Windows.
+/// The names of partitions are readable by everyone, and only Windows Setup makes one with this name.
+fn linux_has_windows() -> bool {
+    fs::read_dir("/dev/disk/by-partlabel").into_iter().flatten().flatten().any(|e| is_windows_partition(&e.file_name().to_string_lossy()))
+        || ["/boot/efi", "/efi", "/boot"].iter().any(|d| Path::new(d).join("EFI/Microsoft").is_dir())
+        || has_ntfs_mount(&fs::read_to_string("/proc/mounts").unwrap_or_default())
+}
+
+/// udev writes a space in a partition name as `\x20`.
+pub fn is_windows_partition(label: &str) -> bool {
+    label.replace("\\x20", " ") == "Microsoft reserved partition"
+}
+
+pub fn has_flathub(repo_config: &str) -> bool {
+    repo_config.lines().any(|l| l.trim() == "[remote \"flathub\"]")
+}
+
+pub fn has_multilib(pacman_conf: &str) -> bool {
+    pacman_conf.lines().any(|l| l.trim() == "[multilib]")
+}
+
 /// Lines of /proc/mounts are "device mountpoint fstype options dump pass".
 pub fn has_ntfs_mount(mounts: &str) -> bool {
     mounts.lines().any(|l| matches!(l.split_whitespace().nth(2), Some("ntfs" | "ntfs3" | "fuseblk")))
@@ -210,13 +267,13 @@ pub fn checklist(p: &Profile) -> Vec<Group> {
         groups.push(Group { title: "Linux", steps: linux_steps(p) });
     }
     if p.laptop {
-        groups.push(Group { title: "Laptop", steps: laptop_steps(p.windows) });
+        groups.push(Group { title: "Laptop", steps: laptop_steps(p) });
     }
     if p.nvidia {
         groups.push(Group { title: "NVIDIA graphics", steps: nvidia_steps(p) });
     }
     if !p.windows && p.windows_partitions {
-        groups.push(Group { title: "Dual boot", steps: dual_boot_steps() });
+        groups.push(Group { title: "Dual boot", steps: dual_boot_steps(p) });
     }
     if p.wsl {
         groups.push(Group { title: "WSL", steps: wsl_steps() });
@@ -267,168 +324,233 @@ fn windows_steps() -> Vec<Step> {
     ]
 }
 
-fn linux_steps(p: &Profile) -> Vec<Step> {
-    let mut s = Vec::new();
-    match p.family {
-        Family::Apt => s.push(
-            Step::new("Update the system", "Refreshes the package lists, then upgrades everything.")
-                .run("sudo apt update && sudo apt full-upgrade")
-                .modifies(),
-        ),
-        Family::Dnf => s.push(
-            Step::new("Update the system", "Upgrades everything, refreshing the metadata first.").run("sudo dnf upgrade --refresh").modifies(),
-        ),
-        Family::Pacman => s.push(
-            Step::new("Update the system", "Upgrades everything. Arch expects full upgrades, not partial ones.").run("sudo pacman -Syu").modifies(),
-        ),
-        Family::Zypper => s.push(
-            Step::new("Update the system", "On openSUSE Tumbleweed this upgrades the distribution. On Leap, use sudo zypper up instead.")
-                .run("sudo zypper dup")
-                .modifies(),
-        ),
-        Family::Windows | Family::Other => {}
+/// The command that installs a package here, for the families where it is certain.
+fn install(p: &Profile, package: &str) -> Option<String> {
+    Some(match p.family {
+        _ if p.image_based => return None,
+        Family::Apt => format!("sudo apt install {package}"),
+        Family::Dnf => format!("sudo dnf install {package}"),
+        Family::Pacman => format!("sudo pacman -S --needed {package}"),
+        Family::Zypper => format!("sudo zypper install {package}"),
+        Family::Windows | Family::Other => match p.distro_id.as_str() {
+            "alpine" => format!("doas apk add {package}"),
+            "void" => format!("sudo xbps-install -S {package}"),
+            "solus" => format!("sudo eopkg install {package}"),
+            _ => return None,
+        },
+    })
+}
+
+fn update_step(p: &Profile) -> Option<Step> {
+    let step = |detail: &str, cmd: &str| Some(Step::new("Update the system", detail).run(cmd).modifies());
+    if p.image_based {
+        return step("Downloads the newest system image. It is used after the next restart, and the old one stays available in the boot menu.", "rpm-ostree upgrade");
     }
-    s.push(
-        Step::new(
-            "Add Flathub",
-            "Flathub has apps that the distro does not ship. It needs the flatpak package: sudo apt install flatpak (Debian, Ubuntu), sudo dnf install flatpak (Fedora), sudo pacman -S flatpak (Arch). Mint already has Flathub; check with flatpak remote-list.",
-        )
-        .run("flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo")
-        .modifies()
-        .see("https://flathub.org/setup"),
-    );
-    if p.distro_id == "ubuntu" {
+    if p.omarchy {
+        return Some(
+            Step::new("Update the system", "Use Update > Omarchy in the Omarchy menu (Super + Alt + Space). It also runs Omarchy's own migrations, which updating with pacman alone would skip.")
+                .see("https://learn.omacom.io/2/the-omarchy-manual/68/updates"),
+        );
+    }
+    match (p.family, p.distro_id.as_str()) {
+        (Family::Apt, _) => step("Refreshes the package lists, then upgrades everything.", "sudo apt update && sudo apt full-upgrade"),
+        (Family::Dnf, _) => step("Upgrades everything, refreshing the metadata first.", "sudo dnf upgrade --refresh"),
+        (Family::Pacman, _) => step("Upgrades everything. Arch expects full upgrades, not partial ones.", "sudo pacman -Syu"),
+        (Family::Zypper, "opensuse-tumbleweed" | "opensuse-slowroll") => step("This distro is upgraded as a whole, so dup (distribution upgrade) is the normal update.", "sudo zypper dup"),
+        (Family::Zypper, _) => step("Refreshes the repositories and installs all updates.", "sudo zypper refresh && sudo zypper update"),
+        (_, "alpine") => step("Refreshes the package index, then upgrades everything.", "doas apk upgrade --update-cache"),
+        (_, "void") => step("Run it again if it only updated xbps itself the first time.", "sudo xbps-install -Su"),
+        (_, "gentoo") => step("Fetches the newest package tree, then updates everything. This compiles, so it can take hours.", "sudo emaint --auto sync && sudo emerge --ask --update --deep --newuse @world"),
+        (_, "nixos") => step("Fetches the newest channel and builds your configuration with it.", "sudo nixos-rebuild switch --upgrade"),
+        (_, "solus") => step("Upgrades everything.", "sudo eopkg upgrade"),
+        _ => None,
+    }
+}
+
+const FLATHUB: &str = "flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo";
+
+fn linux_steps(p: &Profile) -> Vec<Step> {
+    let mut s: Vec<Step> = update_step(p).into_iter().collect();
+    if p.has_fwupd {
+        s.push(
+            Step::new("Firmware updates", "Lists newer firmware for the mainboard, SSD and docks, if their makers offer it. Install it with fwupdmgr update, on mains power.")
+                .run("fwupdmgr get-updates")
+                .see("https://fwupd.org/"),
+        );
+    }
+    if !p.has_flatpak {
+        let detail = "Flatpak brings apps that the distro does not ship. Restart afterwards, so the apps show up in the menu.";
+        match install(p, "flatpak") {
+            Some(cmd) => s.push(Step::new("Install Flatpak", detail).run(&cmd).modifies().see("https://flathub.org/setup")),
+            None => s.push(Step::new("Install Flatpak", detail).see("https://flathub.org/setup")),
+        }
+    }
+    if !p.has_flathub {
+        s.push(Step::new("Add Flathub", "Flathub is where most Flatpak apps are.").run(FLATHUB).modifies().see("https://flathub.org/setup"));
+    }
+    if p.selinux {
         s.push(
             Step::new(
-                "Firefox here is a snap",
-                "Ubuntu's firefox package only installs a snap wrapper. The Flathub build is an alternative. This step is optional.",
+                "SELinux labels of restored keys",
+                "Only if you restored SSH keys and want to log in to this computer with them. It gives the files the labels the SSH server expects; without them it can refuse a key that is correct.",
             )
-            .run("flatpak install flathub org.mozilla.firefox")
+            .run("restorecon -Rv ~/.ssh")
             .modifies()
-            .see("https://en.ubunlog.com/things-to-do-after-installing-ubuntu-24-04-noble-numbat/"),
+            .see("https://docs.fedoraproject.org/en-US/quick-docs/selinux-getting-started/"),
+        );
+    }
+    if p.distro_id == "ubuntu" {
+        s.push(
+            Step::new("Firefox here is a snap", "Ubuntu's firefox package only installs a snap wrapper. The Flathub build is an alternative. This step is optional.")
+                .run("flatpak install flathub org.mozilla.firefox")
+                .modifies()
+                .see("https://support.mozilla.org/en-US/kb/install-firefox-linux"),
         );
     }
     if p.distro_id == "debian" {
-        s.push(Step::new(
-            "Contrib for some apps",
-            "Lutris and torbrowser-launcher are in Debian's contrib section, which a stock install leaves off. Add contrib to your apt sources to install them with apt, or use Flatpak instead.",
-        ));
-    }
-    if p.distro_id == "fedora" {
         s.push(
             Step::new(
-                "Turn on RPM Fusion",
-                "Fedora leaves out some software, including NVIDIA drivers and extra codecs. Follow the RPM Fusion instructions for Free and Nonfree.",
+                "Contrib and non-free for some apps",
+                "Some apps (Lutris, torbrowser-launcher, Steam) and the NVIDIA driver are in Debian's contrib and non-free sections, which a stock install leaves off. Add contrib non-free next to main in your apt sources, then run sudo apt update.",
             )
-            .see("https://rpmfusion.org/Configuration"),
-        );
-        s.push(
-            Step::new(
-                "Full ffmpeg",
-                "Fedora's ffmpeg lacks some codecs, so many videos will not play. Once RPM Fusion is on, swap in the full build.",
-            )
-            .run("sudo dnf swap ffmpeg-free ffmpeg --allowerasing")
-            .modifies()
-            .see("https://debugpoint.com/10-things-to-do-fedora-44-after-install"),
+            .see("https://wiki.debian.org/SourcesList"),
         );
     }
-    if p.family == Family::Pacman {
+    if p.distro_id == "fedora" && !p.image_based {
+        if !p.has_rpmfusion {
+            s.push(
+                Step::new("Turn on RPM Fusion", "Fedora leaves out some software, including NVIDIA drivers and extra codecs. This adds the RPM Fusion Free and Nonfree repositories.")
+                    .run("sudo dnf install https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$(rpm -E %fedora).noarch.rpm https://mirrors.rpmfusion.org/nonfree/fedora/rpmfusion-nonfree-release-$(rpm -E %fedora).noarch.rpm")
+                    .modifies()
+                    .see("https://rpmfusion.org/Configuration"),
+            );
+        }
         s.push(
-            Step::new(
-                "Tools for the AUR",
-                "Needed before an AUR helper such as yay or paru. Install the helper from its own page.",
-            )
-            .run("sudo pacman -S --needed base-devel git")
-            .modifies()
-            .see("https://wiki.archlinux.org/title/Arch_Handbook"),
+            Step::new("Full ffmpeg", "Fedora's ffmpeg lacks some codecs, so many videos will not play. Once RPM Fusion is on, swap in the full build. The guide also has the packages for hardware video on AMD and Intel.")
+                .run("sudo dnf swap ffmpeg-free ffmpeg --allowerasing")
+                .modifies()
+                .see("https://rpmfusion.org/Howto/Multimedia"),
         );
+    } else if p.image_based {
         s.push(
-            Step::new(
-                "Multilib for Steam",
-                "Steam and many game libraries are 32-bit and live in the multilib repository. In /etc/pacman.conf, uncomment the [multilib] section, or add it with Include = /etc/pacman.d/mirrorlist. Then run the update above.",
-            )
-            .see("https://wiki.archlinux.org/title/Official_repositories"),
+            Step::new("Apps on this kind of system", "The system itself is read-only, so dnf install does not work here. Take apps from Flathub, use toolbox or distrobox for command-line tools, and rpm-ostree install only for what cannot run in either.")
+                .see("https://docs.fedoraproject.org/en-US/fedora-silverblue/"),
         );
+    } else if p.family == Family::Dnf && p.distro_id != "fedora" && !p.has_epel {
+        let step = Step::new(
+            "Turn on EPEL",
+            if p.distro_id == "rhel" { "Red Hat Enterprise Linux carries far fewer apps than Fedora. EPEL adds many of them; on RHEL the CodeReady Builder repository has to be on first, as the guide shows." } else { "This distro carries far fewer apps than Fedora. EPEL is the standard extra repository, and it needs the CRB repository, which this also turns on." },
+        )
+        .see("https://docs.fedoraproject.org/en-US/epel/getting-started/");
+        s.push(if p.distro_id == "rhel" { step } else { step.run("sudo dnf install epel-release && sudo crb enable").modifies() });
+    }
+    // Omarchy comes with yay, multilib and the build tools
+    if p.family == Family::Pacman && !p.omarchy {
+        if !p.has_aur_helper {
+            s.push(
+                Step::new("Tools for the AUR", "Needed before an AUR helper such as yay or paru. Install the helper from its own page.")
+                    .run("sudo pacman -S --needed base-devel git")
+                    .modifies()
+                    .see("https://wiki.archlinux.org/title/Arch_User_Repository"),
+            );
+        }
+        if !p.has_multilib {
+            s.push(
+                Step::new(
+                    "Multilib for Steam",
+                    "Steam and many game libraries are 32-bit and live in the multilib repository. In /etc/pacman.conf, uncomment the [multilib] section and the Include line under it. Then run the update above.",
+                )
+                .see("https://wiki.archlinux.org/title/Official_repositories"),
+            );
+        }
     }
     s
 }
 
-fn laptop_steps(windows: bool) -> Vec<Step> {
-    if windows {
+fn laptop_steps(p: &Profile) -> Vec<Step> {
+    if p.windows {
         vec![Step::new(
             "Laptop software",
             "Install the laptop maker's power, touchpad and hotkey software from its support page, after the Windows updates.",
         )]
     } else {
-        vec![
-            Step::new(
-                "One power manager",
-                "TLP and power-profiles-daemon conflict, so run only one of them. This command shows which one is running.",
-            )
-            .run("systemctl is-active tlp power-profiles-daemon")
-            .see("https://linrunner.de/tlp/faq/ppd.html"),
-            Step::new(
-                "Fingerprint reader",
-                "If the laptop has one, install fprintd from your distro first, then enroll a finger with this command.",
-            )
-            .run("fprintd-enroll")
-            .modifies()
-            .see("https://linuxjunkies.org/guides/linux-laptop-setup-checklist"),
-        ]
+        let mut s = Vec::new();
+        if p.systemd {
+            s.push(
+                Step::new("One power manager", "TLP, power-profiles-daemon and tuned get in each other's way, so run only one of them. This prints one line for each, in that order. (tuned with tuned-ppd counts as one: that is what Fedora uses.)")
+                    .run("systemctl is-active tlp power-profiles-daemon tuned")
+                    .see("https://linrunner.de/tlp/faq/ppd.html"),
+            );
+        }
+        s.push(
+            Step::new("Fingerprint reader", "If the laptop has one, install fprintd from your distro first, then enroll a finger with this command. Desktop settings (Users) can do the same.")
+                .run("fprintd-enroll")
+                .modifies()
+                .see("https://wiki.archlinux.org/title/Fprint"),
+        );
+        s
     }
 }
 
 fn nvidia_steps(p: &Profile) -> Vec<Step> {
-    let mut s = vec![
-        Step::new(
-            "Check Secure Boot",
-            "If it says enabled, the driver has to be signed. At restart a blue MOK screen may ask you to enroll a key: choose Enroll MOK and follow the prompts.",
-        )
-        .run("mokutil --sb-state")
-        .see("https://documentation.ubuntu.com/security/docs/security-features/platform-protections/secure-boot/"),
-    ];
-    match p.distro_id.as_str() {
-        "ubuntu" => {
-            s.push(Step::new("List the drivers", "Shows the drivers Ubuntu recommends for this card.").run("ubuntu-drivers devices"));
-            s.push(
-                Step::new("Install the driver", "Installs the recommended driver. Restart afterwards.")
-                    .run("sudo ubuntu-drivers install")
-                    .modifies(),
-            );
-        }
-        "fedora" => s.push(
-            Step::new(
-                "Install the driver",
-                "After RPM Fusion is on. This builds the driver for your kernel, which can take a few minutes. Restart afterwards.",
-            )
-            .run("sudo dnf install akmod-nvidia")
-            .modifies()
-            .see("https://github.com/fady-saied/Nvidia-Fedora-Guide"),
-        ),
-        _ if p.family == Family::Pacman => s.push(
-            Step::new(
-                "Install the driver",
-                "Use the NVIDIA package that matches your kernel. The ArchWiki NVIDIA page lists them.",
-            )
-            .see("https://wiki.archlinux.org/title/NVIDIA"),
-        ),
-        _ => s.push(Step::new("Install the driver", "Use your distro's NVIDIA driver package, and follow its documentation.")),
+    if p.nvidia_works {
+        return vec![Step::new("The driver is already loaded", "Nothing to install. This prints the card and the driver version.").run("nvidia-smi")];
     }
-    s.push(
-        Step::new("Check the driver", "After the restart. If this prints your card and a driver version, the driver works.").run("nvidia-smi"),
-    );
+    let mut s = Vec::new();
+    if p.uefi {
+        s.push(
+            Step::new(
+                "Check Secure Boot",
+                "If it says enabled, the driver has to be signed. At restart a blue MOK screen may ask you to enroll a key: choose Enroll MOK and follow the prompts.",
+            )
+            .run("mokutil --sb-state")
+            .see(if p.distro_id == "fedora" { "https://rpmfusion.org/Howto/Secure%20Boot" } else { "https://documentation.ubuntu.com/security/docs/security-features/platform-protections/secure-boot/" }),
+        );
+    }
+    let title = "Install the driver";
+    match p.distro_id.as_str() {
+        "pop" => s.push(
+            Step::new(title, "Pop!_OS has its own package for this. Restart afterwards.").run("sudo apt install system76-driver-nvidia").modifies().see("https://support.system76.com/articles/system76-driver/"),
+        ),
+        _ if p.ubuntu_based => {
+            s.push(Step::new("List the drivers", "Shows the drivers recommended for this card. (Linux Mint has a window for this: Driver Manager.)").run("ubuntu-drivers devices"));
+            s.push(Step::new(title, "Installs the recommended driver. Restart afterwards.").run("sudo ubuntu-drivers install").modifies());
+        }
+        "debian" => s.push(
+            Step::new(title, "After contrib and non-free are on. The kernel headers are needed to build the driver. Old cards need another package: the guide lists them. Restart afterwards.")
+                .run("sudo apt install linux-headers-generic nvidia-kernel-dkms nvidia-driver")
+                .modifies()
+                .see("https://wiki.debian.org/NvidiaGraphicsDrivers"),
+        ),
+        _ if p.image_based => s.push(
+            Step::new(title, "Bazzite, Bluefin and Aurora have a separate image with the driver built in: switch to it instead of installing one. On Silverblue and Kinoite, follow the guide.").see("https://rpmfusion.org/Howto/NVIDIA"),
+        ),
+        "fedora" => s.push(
+            Step::new(title, "After RPM Fusion is on. This builds the driver for your kernel: wait about five minutes after it ends, then restart. Old cards need another package: the guide lists them.")
+                .run("sudo dnf install akmod-nvidia")
+                .modifies()
+                .see("https://rpmfusion.org/Howto/NVIDIA"),
+        ),
+        "manjaro" => s.push(Step::new(title, "Manjaro's own tool picks the driver. Restart afterwards.").run("sudo mhwd -a pci nonfree 0300").modifies()),
+        _ if p.family == Family::Pacman => s.push(
+            Step::new(title, "For cards from about 2018 on (GTX 16 and RTX) with the standard kernel: nvidia-open. Other kernels and older cards need another package, listed in the guide.")
+                .see("https://wiki.archlinux.org/title/NVIDIA"),
+        ),
+        _ if p.family == Family::Zypper => s.push(Step::new(title, "openSUSE has a repository for the driver. The guide shows the commands for your version.").see("https://en.opensuse.org/SDB:NVIDIA_drivers")),
+        _ => s.push(Step::new(title, "Use your distro's NVIDIA driver package, and follow its documentation.")),
+    }
+    s.push(Step::new("Check the driver", "After the restart. If this prints your card and a driver version, the driver works.").run("nvidia-smi"));
     s
 }
 
-fn dual_boot_steps() -> Vec<Step> {
+fn dual_boot_steps(p: &Profile) -> Vec<Step> {
+    let clock = Step::new(
+        "Clock",
+        "Windows keeps the hardware clock in local time and Linux keeps it in UTC, so one of them shows the wrong time after you switch. If yours does, the command makes Linux use local time and leaves Windows alone. systemd warns about this setting because changes to summer time can go wrong with it; the guide shows how to set Windows to UTC instead. To undo it, run the same command with 0 in place of 1.",
+    )
+    .see("https://wiki.archlinux.org/title/System_time");
     vec![
-        Step::new(
-            "Clock",
-            "Windows keeps the hardware clock in local time and Linux keeps it in UTC, so one of them shows the wrong time after you switch. If Windows shows the wrong time, run the command. Check first with plain timedatectl: it says whether the clock is local. The command makes Linux use local time and leaves Windows alone. To undo it, run the same command with 0 in place of 1.",
-        )
-        .run("sudo timedatectl set-local-rtc 1 --adjust-system-clock")
-        .modifies()
-        .see("https://itsfoss.com/wrong-time-dual-boot/"),
+        if p.systemd { clock.run("sudo timedatectl set-local-rtc 1 --adjust-system-clock").modifies() } else { clock },
         Step::new(
             "Windows drives",
             "Before you write to a Windows drive, shut Windows down fully, not a restart with Fast Startup, so the drive is not left hibernated. If Linux refuses to write to it, do not force it: run chkdsk in Windows.",
@@ -511,14 +633,13 @@ mod tests {
 
     fn linux(id: &str, family: Family) -> Profile {
         Profile {
-            windows: false,
             distro_id: id.into(),
             distro_name: id.into(),
             family,
-            wsl: false,
-            laptop: false,
-            nvidia: false,
-            windows_partitions: false,
+            ubuntu_based: id == "ubuntu",
+            systemd: true,
+            uefi: true,
+            ..Profile::default()
         }
     }
 
@@ -539,7 +660,16 @@ mod tests {
         let debian = linux("debian", Family::Apt);
         let suse = linux("opensuse-tumbleweed", Family::Zypper);
         let other = linux("alpine", Family::Other);
-        vec![windows, ubuntu_wsl, ubuntu_full, fedora, arch, debian, suse, other]
+        let mut v = vec![windows, ubuntu_wsl, ubuntu_full, fedora, arch, debian, suse, other];
+        let full = |p: Profile| Profile { laptop: true, nvidia: true, windows_partitions: true, selinux: true, has_fwupd: true, ..p };
+        v.push(full(Profile { image_based: true, ..linux("bazzite", Family::Dnf) }));
+        v.push(full(Profile { omarchy: true, ..linux("arch", Family::Pacman) }));
+        v.push(full(Profile { ubuntu_based: true, has_flatpak: true, has_flathub: true, ..linux("linuxmint", Family::Apt) }));
+        v.push(full(Profile { ubuntu_based: true, ..linux("pop", Family::Apt) }));
+        for (id, f) in [("debian", Family::Apt), ("almalinux", Family::Dnf), ("rhel", Family::Dnf), ("manjaro", Family::Pacman), ("opensuse-leap", Family::Zypper), ("void", Family::Other), ("gentoo", Family::Other), ("nixos", Family::Other), ("solus", Family::Other)] {
+            v.push(full(linux(id, f)));
+        }
+        v
     }
 
     #[test]
@@ -611,6 +741,56 @@ mod tests {
         assert!(all_commands(&arch).iter().any(|c| c == "sudo pacman -Syu"));
     }
 
+    fn commands_for(p: Profile) -> Vec<String> {
+        all_commands(&checklist(&p))
+    }
+
+    #[test]
+    fn a_read_only_system_is_never_told_to_use_dnf() {
+        let cmds = commands_for(Profile { image_based: true, nvidia: true, ..linux("fedora", Family::Dnf) });
+        assert!(cmds.iter().any(|c| c == "rpm-ostree upgrade"));
+        assert!(!cmds.iter().any(|c| c.contains("dnf")), "{cmds:?}");
+    }
+
+    #[test]
+    fn each_distro_gets_its_own_commands() {
+        let has = |p: Profile, want: &str| {
+            let c = commands_for(p);
+            assert!(c.iter().any(|c| c == want), "{want} is not in {c:?}");
+        };
+        has(linux("opensuse-leap", Family::Zypper), "sudo zypper refresh && sudo zypper update");
+        has(linux("opensuse-tumbleweed", Family::Zypper), "sudo zypper dup");
+        has(linux("almalinux", Family::Dnf), "sudo dnf install epel-release && sudo crb enable");
+        has(linux("alpine", Family::Other), "doas apk add flatpak");
+        has(linux("nixos", Family::Other), "sudo nixos-rebuild switch --upgrade");
+        has(Profile { nvidia: true, ubuntu_based: true, ..linux("linuxmint", Family::Apt) }, "sudo ubuntu-drivers install");
+        has(Profile { nvidia: true, ubuntu_based: true, ..linux("pop", Family::Apt) }, "sudo apt install system76-driver-nvidia");
+        // Fedora's extra repositories are not for its relatives, nor EPEL for Fedora
+        assert!(!commands_for(linux("almalinux", Family::Dnf)).iter().any(|c| c.contains("rpmfusion") || c.contains("ffmpeg")));
+        assert!(!commands_for(linux("fedora", Family::Dnf)).iter().any(|c| c.contains("epel")));
+        // updating Omarchy with pacman alone would skip its migrations
+        assert!(!commands_for(Profile { omarchy: true, ..linux("arch", Family::Pacman) }).iter().any(|c| c.contains("pacman -Syu") || c.contains("base-devel")));
+        assert!(!commands_for(Profile { systemd: false, laptop: true, windows_partitions: true, ..linux("alpine", Family::Other) }).iter().any(|c| c.contains("systemctl") || c.contains("timedatectl")));
+    }
+
+    #[test]
+    fn what_is_already_done_is_not_suggested_again() {
+        let p = Profile { nvidia: true, nvidia_works: true, has_flatpak: true, has_flathub: true, has_rpmfusion: true, ..linux("fedora", Family::Dnf) };
+        let cmds = commands_for(p);
+        for done in ["flatpak remote-add", "flatpak install", "rpmfusion-free-release", "akmod", "mokutil"] {
+            assert!(!cmds.iter().any(|c| c.contains(done)), "{done}: {cmds:?}");
+        }
+        let arch = commands_for(Profile { has_aur_helper: true, has_multilib: true, ..linux("arch", Family::Pacman) });
+        assert!(!arch.iter().any(|c| c.contains("base-devel")));
+    }
+
+    #[test]
+    fn finding_windows_flathub_and_multilib() {
+        assert!(is_windows_partition("Microsoft\\x20reserved\\x20partition") && !is_windows_partition("EFI\\x20System\\x20Partition"));
+        assert!(has_flathub("[core]\nrepo_version=1\n\n[remote \"flathub\"]\nurl=x\n") && !has_flathub("[remote \"fedora\"]\n"));
+        assert!(has_multilib("[core]\n[multilib]\nInclude = x\n") && !has_multilib("#[multilib]\n#Include = x\n"));
+    }
+
     #[test]
     fn commands_that_change_something_are_marked() {
         for p in samples() {
@@ -620,6 +800,9 @@ mod tests {
                     || cmd.contains("install")
                     || cmd.contains("enroll")
                     || cmd.contains("remote-add")
+                    || cmd.contains("doas ")
+                    || cmd.contains("rpm-ostree")
+                    || cmd.contains("restorecon")
                     || cmd.contains("powercfg /h off")
                     || cmd.contains("set-local-rtc 1");
                 if changing {

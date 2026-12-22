@@ -12,12 +12,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::channel;
 
 #[derive(Parser)]
-#[command(name = "carryall", version, about = "Back up and restore your files and app list across Windows and Linux", after_help = "Run without arguments to open the app.\nSet CARRYALL_PASSWORD to encrypt on backup or decrypt on restore, verify and info.")]
+#[command(name = "carryall", version, about = "Back up and restore your files and app list across Windows and Linux", after_help = "Run without arguments to open the app.\nFor an encrypted backup you are asked for the password. Scripts can use --password-file, --keyring or CARRYALL_PASSWORD.")]
 pub struct Cli {
     /// Read the password from the first line of this file (for backups that run without anyone there to type it).
     /// The file must be readable only by you.
     #[arg(long, global = true, value_name = "FILE")]
     pub password_file: Option<PathBuf>,
+    /// Use the password saved under this name in the system's password store (see: carryall password set)
+    #[arg(long, global = true, value_name = "NAME", conflicts_with = "password_file")]
+    pub keyring: Option<String>,
+    /// Ask for the password on the screen (backup and schedule: this switches encryption on)
+    #[arg(short = 'p', long, global = true, conflicts_with_all = ["password_file", "keyring"])]
+    pub ask_password: bool,
     #[command(subcommand)]
     pub cmd: Command,
 }
@@ -66,6 +72,15 @@ pub enum Command {
         /// Only restore these folders (labels); repeatable
         #[arg(long = "only")]
         only: Vec<String>,
+        /// Only restore this file or folder, named as `carryall list` shows it; repeatable
+        #[arg(long = "path", value_name = "LABEL/FILE")]
+        paths: Vec<String>,
+        /// Show what would be added, replaced or left alone, and write nothing
+        #[arg(long)]
+        preview: bool,
+        /// Restore even when the drive looks too small
+        #[arg(long)]
+        ignore_space: bool,
         /// What to do when a file already exists
         #[arg(long, value_parser = ["overwrite", "skip", "keep-both"], default_value = "overwrite")]
         conflict: String,
@@ -84,6 +99,40 @@ pub enum Command {
         #[arg(long = "base", value_name = "FOLDER_OR_FILE")]
         bases: Vec<PathBuf>,
     },
+    /// List the files in a backup
+    List {
+        archive: PathBuf,
+        /// Only names that contain this text (upper and lower case are the same)
+        #[arg(long)]
+        find: Option<String>,
+    },
+    /// Remove old backups from a folder. Shows what would go; nothing is deleted without --yes.
+    Clean {
+        /// The folder the backups are kept in
+        dir: PathBuf,
+        /// Name prefix of the backups
+        #[arg(long, default_value = "backup")]
+        name: String,
+        /// How many sets to keep (a full backup and the incremental ones built on it)
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+        keep: u32,
+        /// Really delete them
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Copy a backup, and the earlier ones it needs, to another drive or online, and check the copy
+    Push {
+        archive: PathBuf,
+        /// A folder that exists, or name:folder with a name that `rclone listremotes` shows (encrypted backups only)
+        dest: String,
+    },
+    /// Show the drives and online folders of this computer that a backup could be kept on
+    Drives,
+    /// Bring the encrypted backups at an rclone destination into a folder
+    Pull { dest: String, dir: PathBuf },
+    /// Keep a backup password in the system's password store (desktop keyring or Windows Credential Manager)
+    #[command(subcommand)]
+    Password(PasswordCmd),
     /// Show what is inside an archive
     Info { archive: PathBuf },
     /// Steps that usually follow a restore on this computer. Carryall never runs them: you read and run each one.
@@ -118,10 +167,37 @@ pub enum Command {
         /// Do not store the list of installed apps
         #[arg(long)]
         no_apps: bool,
+        #[command(flatten)]
+        care: Care,
     },
     /// Schedule, list and remove automatic backups
     #[command(subcommand)]
     Schedule(ScheduleCmd),
+}
+
+/// What an automatic backup does besides backing up.
+#[derive(clap::Args, Clone)]
+pub struct Care {
+    /// Keep only the newest N sets of backups (a full one and the incremental ones built on it); 0 keeps everything
+    #[arg(long, value_name = "N", default_value_t = 0)]
+    keep: u32,
+    /// Read the newest backup back and check it, every N days; 0 = never
+    #[arg(long, value_name = "N", default_value_t = 0)]
+    verify_days: u32,
+    /// Also copy each backup to this folder (a USB drive, say), or to an rclone destination like nas:backups, which takes
+    /// encrypted backups only; repeatable. A drive that is not connected is skipped until it is.
+    #[arg(long, value_name = "FOLDER or NAME:FOLDER")]
+    copy_to: Vec<String>,
+}
+
+#[derive(Subcommand)]
+pub enum PasswordCmd {
+    /// Ask for a password and save it under a name
+    Set { name: String },
+    /// Say whether there is a password with this name (it is not shown)
+    Check { name: String },
+    /// Remove the password with this name. Backups made with it still need it.
+    Remove { name: String },
 }
 
 #[derive(Subcommand)]
@@ -148,6 +224,8 @@ pub enum ScheduleCmd {
         full_every: u32,
         #[arg(long)]
         no_apps: bool,
+        #[command(flatten)]
+        care: Care,
         /// systemd, cron or schtasks (default: whatever this computer has)
         #[arg(long)]
         backend: Option<String>,
@@ -246,12 +324,69 @@ pub struct PlanArgs {
 }
 
 static PASSWORD_FILE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+static KEYRING: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+static ASK: AtomicBool = AtomicBool::new(false);
 
+/// Without a password file, a keyring name or the variable, this is None: nothing is asked here.
 fn password_checked() -> Result<Option<String>> {
     if let Some(f) = PASSWORD_FILE.get() {
         return crate::auto::read_password_file(f).map(Some);
     }
+    if let Some(k) = KEYRING.get() {
+        return crate::keyring::get(k).map(Some);
+    }
     Ok(std::env::var("CARRYALL_PASSWORD").ok().filter(|p| !p.is_empty()))
+}
+
+fn ask(question: &str) -> Result<String> {
+    if !std::io::stdin().is_terminal() {
+        bail!("There is nobody to ask for the password here. Use --password-file or --keyring.");
+    }
+    let p = rpassword::prompt_password(question).context("reading the password")?;
+    if p.is_empty() {
+        bail!("No password was entered.");
+    }
+    Ok(p)
+}
+
+/// A new password, typed twice: a typing mistake would lock the backup for good.
+fn ask_new() -> Result<String> {
+    let p = ask("Password for the backup (not shown): ")?;
+    if p.chars().count() < 8 {
+        bail!("The password must have at least 8 characters. A long passphrase is best.");
+    }
+    if ask("The same password again: ")? != p {
+        bail!("The two passwords are not the same.");
+    }
+    Ok(p)
+}
+
+/// The password to encrypt with, or None for a backup that is not encrypted.
+fn password_for_new(needed: bool) -> Result<Option<String>> {
+    if ASK.load(Ordering::Relaxed) {
+        return ask_new().map(Some);
+    }
+    match password() {
+        None if needed && std::io::stdin().is_terminal() => {
+            eprintln!("Keys and app data are only saved encrypted, so this backup needs a password.");
+            ask_new().map(Some)
+        }
+        p => Ok(p),
+    }
+}
+
+/// The password that opens `archive`. Asks for it when it is needed, was not given, and someone is there to type it.
+fn password_to_open(archive: &Path) -> Result<Option<String>> {
+    if !core::is_encrypted(archive) {
+        return Ok(None);
+    }
+    if !ASK.load(Ordering::Relaxed) {
+        let p = password();
+        if p.is_some() || !std::io::stdin().is_terminal() {
+            return Ok(p);
+        }
+    }
+    ask("Password of this backup (not shown): ").map(Some)
 }
 
 fn password() -> Option<String> {
@@ -259,6 +394,19 @@ fn password() -> Option<String> {
         eprintln!("error: {e:#}");
         std::process::exit(2);
     })
+}
+
+/// Names inside an archive are chosen by whoever made it. Escape codes in them could rewrite what the terminal shows,
+/// and direction marks can disguise a name, so neither is ever printed.
+pub fn printable(s: &str) -> String {
+    s.chars().map(|c| if (c.is_control() && c != '\n' && c != '\t') || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') { '\u{fffd}' } else { c }).collect()
+}
+
+/// The app asks for 8 characters. Scripts and schedules that already use fewer must keep working, so this only warns.
+fn warn_if_weak(pw: Option<&str>) {
+    if pw.is_some_and(|p| p.chars().count() < 8) {
+        eprintln!("Warning: this password is shorter than 8 characters and can be guessed. Use a long passphrase.");
+    }
 }
 
 struct Runner {
@@ -281,7 +429,7 @@ fn runner() -> Runner {
                     if tty {
                         eprint!("\r{:<100}\r", "");
                     }
-                    eprintln!("{s}");
+                    eprintln!("{}", printable(&s));
                 }
             }
             if tty {
@@ -294,7 +442,7 @@ fn runner() -> Runner {
             if stop2.load(Ordering::Relaxed) {
                 while let Ok(m) = rx.try_recv() {
                     if let Msg::Log(s) = m {
-                        eprintln!("{s}");
+                        eprintln!("{}", printable(&s));
                     }
                 }
                 if tty {
@@ -325,7 +473,7 @@ fn load_inventory(from: &str) -> Result<Inventory> {
         let b = std::fs::read(p).with_context(|| format!("reading {from}"))?;
         return serde_json::from_slice(&b).context("not a Carryall app inventory");
     }
-    core::read_apps(p, password().as_deref())?.ok_or_else(|| anyhow::anyhow!("This archive does not contain an app list (it was made without one)."))
+    core::read_apps(p, password_to_open(p)?.as_deref())?.ok_or_else(|| anyhow::anyhow!("This archive does not contain an app list (it was made without one)."))
 }
 
 fn build(args: &PlanArgs) -> Result<(Inventory, plan::Target, Vec<plan::PlanItem>, Option<u64>)> {
@@ -363,6 +511,10 @@ pub fn run(cli: Cli) -> Result<()> {
     if let Some(f) = &cli.password_file {
         let _ = PASSWORD_FILE.set(f.clone());
     }
+    if let Some(k) = &cli.keyring {
+        let _ = KEYRING.set(k.clone());
+    }
+    ASK.store(cli.ask_password, Ordering::Relaxed);
     match cli.cmd {
         Command::Backup { out, dirs, no_apps, level, excludes, no_default_excludes, incremental, full_every, app_settings, keys } => {
             let mut sources: Vec<Source> = dirs
@@ -385,12 +537,14 @@ pub fn run(cli: Cli) -> Result<()> {
             }
             let mut ex = if no_default_excludes { Vec::new() } else { core::default_excludes() };
             ex.extend(excludes);
+            // asked before anything is drawn on the screen
+            let pw = password_for_new(sources.iter().any(|s| crate::secrets::is_label(&s.label)))?;
             let r = runner();
             let inv = (!no_apps).then(|| {
                 eprintln!("Listing installed apps…");
                 apps::scan()
             });
-            let pw = password();
+            warn_if_weak(pw.as_deref());
             // A chain that has grown long is restarted with a full backup.
             let base = match (&incremental, full_every) {
                 (Some(b), Some(n)) if n > 0 => match core::read_header(b, pw.as_deref()) {
@@ -404,48 +558,156 @@ pub fn run(cli: Cli) -> Result<()> {
             };
             let res = core::backup(&BackupOptions { sources, out, password: pw, level, excludes: ex, apps: inv, base }, &r.job);
             r.finish();
-            println!("{}", res?.message);
+            println!("{}", printable(&res?.message));
         }
-        Command::Restore { archive, dest, standard, only, conflict, no_app_list, bases } => {
+        Command::Restore { archive, dest, standard, only, paths, preview, ignore_space, conflict, no_app_list, bases } => {
             let conflict = match conflict.as_str() {
                 "skip" => Conflict::Skip,
                 "keep-both" => Conflict::KeepBoth,
                 _ => Conflict::Overwrite,
             };
+            let password = password_to_open(&archive)?;
+            // someone who asks for one file does not want the app list as well
+            let save_app_list = !no_app_list && paths.is_empty();
+            let o = RestoreOptions { archive, dest, standard, password, labels: (!only.is_empty()).then_some(only), paths: (!paths.is_empty()).then_some(paths), check_space: !ignore_space, conflict, save_app_list, bases };
             let r = runner();
-            let res = core::restore(
-                &RestoreOptions { archive, dest, standard, password: password(), labels: (!only.is_empty()).then_some(only), conflict, save_app_list: !no_app_list, bases },
-                &r.job,
-            );
+            if preview {
+                let res = core::preview(&o, &r.job);
+                r.finish();
+                let p = res?;
+                for (change, path) in &p.touched {
+                    let what = match change {
+                        core::Change::Replace => "replace",
+                        core::Change::Keep => "leave alone",
+                        _ => "save beside",
+                    };
+                    println!("{what:<12} {}", printable(&path.display().to_string()));
+                }
+                let more = (p.replace + p.keep + p.beside).saturating_sub(p.touched.len() as u64);
+                if more > 0 {
+                    println!("… and {} more", core::fmt_int(more));
+                }
+                println!("{}", p.summary());
+                if let Some(s) = p.space {
+                    println!("Warning: {}", printable(&s));
+                }
+                println!("Nothing was written. Run it again without --preview to restore.");
+                return Ok(());
+            }
+            let res = core::restore(&o, &r.job);
             r.finish();
-            println!("{}", res?.message);
+            println!("{}", printable(&res?.message));
             println!("Next, the steps for this computer: carryall checklist");
         }
         Command::Verify { archive, bases } => {
+            let pw = password_to_open(&archive)?;
             let r = runner();
-            let res = core::verify_with(&archive, password().as_deref(), &bases, &r.job);
+            let res = core::verify_with(&archive, pw.as_deref(), &bases, &r.job);
             r.finish();
-            println!("{}", res?.message);
+            println!("{}", printable(&res?.message));
         }
+        Command::List { archive, find } => {
+            let m = core::read_manifest(&archive, password_to_open(&archive)?.as_deref())?;
+            let find = find.map(|f| f.to_lowercase());
+            let (mut files, mut bytes) = (0u64, 0u64);
+            let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+            for e in m.entries.iter().filter(|e| find.as_ref().is_none_or(|f| e.path.to_lowercase().contains(f))) {
+                files += 1;
+                bytes += e.size;
+                // `carryall list … | head` closes the pipe early, which is fine
+                if writeln!(out, "{:>10}  {}", core::human(e.size), printable(&e.path).replace(['\n', '\t'], "\u{fffd}")).is_err() {
+                    return Ok(());
+                }
+            }
+            let _ = out.flush();
+            eprintln!("{}, {}", core::count_files(files), core::human(bytes));
+        }
+        Command::Clean { dir, name, keep, yes } => {
+            let first_encrypted = std::fs::read_dir(&dir).with_context(|| format!("reading {}", dir.display()))?.flatten().map(|e| e.path()).find(|p| {
+                p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(&format!("{name}-"))) && p.is_file() && core::is_encrypted(p)
+            });
+            let pw = match first_encrypted {
+                Some(p) => password_to_open(&p)?,
+                None => None,
+            };
+            let p = crate::cleanup::plan(&dir, &name, keep as usize, pw.as_deref())?;
+            for o in &p.delete {
+                println!("{} {} ({})", if yes { "Deleting" } else { "Would delete" }, printable(&o.path.display().to_string()), core::human(o.bytes));
+            }
+            if p.delete.is_empty() {
+                println!("Nothing to remove: {} backup(s) in {} set(s) called {name}.", p.kept_files, p.kept_sets);
+            } else if yes {
+                println!("Freed {}. {} backup(s) in {} set(s) are left.", core::human(crate::cleanup::run(&p)?), p.kept_files, p.kept_sets);
+            } else {
+                println!("This would free {} and leave {} backup(s) in {} set(s). Nothing was deleted: add --yes to do it.", core::human(p.bytes()), p.kept_files, p.kept_sets);
+            }
+        }
+        Command::Push { archive, dest } => {
+            let pw = password_to_open(&archive)?;
+            let r = runner();
+            let dest = if dest.contains(':') && !crate::copies::is_folder(&dest) { dest } else { std::path::absolute(&dest)?.to_string_lossy().into_owned() };
+            let res = crate::copies::copy(&archive, pw.as_deref(), &dest, &r.job);
+            r.finish();
+            println!("{}", printable(&res?));
+        }
+        Command::Drives => {
+            let all = crate::drives::find();
+            let home = all.first().map(|p| p.spot.clone()).unwrap_or_default();
+            for p in &all {
+                let same = p.path != all[0].path && crate::copies::apart(&home, &p.spot) == Some(false);
+                println!("{:<28} {:<27} {:>10} free  {}", printable(&p.name), p.spot.kind.label(), p.free.map(core::human).unwrap_or_else(|| "?".into()), printable(&p.path.display().to_string()));
+                for n in [p.problem.as_deref(), p.note, same.then_some("On the same drive as your files: it would be lost with them.")].into_iter().flatten() {
+                    println!("{:<28} {n}", "");
+                }
+            }
+            for u in crate::drives::unopened() {
+                println!("{} is plugged in but not opened. Open it once in your file manager, then look again.", printable(&u));
+            }
+            match crate::remote::accounts() {
+                Ok(a) => a.iter().for_each(|a| println!("{:<28} {:<27} {:>10}       {}:", printable(&a.name), a.service, "", printable(&a.name))),
+                Err(e) => println!("Online accounts: {}.", printable(&format!("{e:#}"))),
+            }
+        }
+        Command::Pull { dest, dir } => {
+            let r = runner();
+            let res = crate::remote::pull(&dest, &dir, &r.job);
+            r.finish();
+            println!("{}", printable(&res?));
+        }
+        Command::Password(c) => match c {
+            PasswordCmd::Set { name } => {
+                let pw = match password_checked()? {
+                    Some(p) => p,
+                    None => ask_new()?,
+                };
+                crate::keyring::set(&name, &pw)?;
+                println!("Saved in the system's password store as {name}. Use it with --keyring {name}. Keep the password somewhere else too: a new computer does not have this store.");
+            }
+            PasswordCmd::Check { name } => {
+                crate::keyring::get(&name)?;
+                println!("There is a password called {name}.");
+            }
+            PasswordCmd::Remove { name } => println!("{}", if crate::keyring::remove(&name)? { format!("Removed {name}. Backups made with that password still need it.") } else { format!("There is no password called {name}.") }),
+        },
         Command::Info { archive } => {
-            let pw = password();
+            let pw = password_to_open(&archive)?;
             let enc = core::is_encrypted(&archive);
             let h = core::read_header(&archive, pw.as_deref())?;
-            println!("Created on {} ({}) by {}", h.hostname, h.source_os, h.user);
+            println!("{}", printable(&format!("Created on {} ({}) by {}", h.hostname, h.source_os, h.user)));
             println!("{}, {}{}{}", core::count_files(h.files), core::human(h.bytes), if enc { ", encrypted" } else { "" }, if h.has_apps { ", includes app list" } else { "" });
             for l in &h.labels {
-                println!("  {:<16} {:>16}  {:>10}", l.name, core::count_files(l.files), core::human(l.bytes));
+                println!("  {:<16} {:>16}  {:>10}", printable(&l.name), core::count_files(l.files), core::human(l.bytes));
             }
             if !h.parents.is_empty() {
                 println!("Incremental: {} ({}) stored here; the rest is in {} earlier backup(s):", core::count_files(h.stored_files), core::human(h.stored_bytes), h.parents.len());
                 for s in core::find_parents(&archive, &h.parents, &[], pw.as_deref())? {
-                    println!("  {:<44} {}", s.parent.name, if s.found.is_some() { "found next to this backup" } else { "NOT FOUND next to this backup" });
+                    println!("  {:<44} {}", printable(&s.parent.name), if s.found.is_some() { "found next to this backup" } else { "NOT FOUND next to this backup" });
                 }
             }
         }
         Command::Checklist => print!("{}", crate::device::text(crate::device::this_computer())),
         Command::Apps(a) => apps_cmd(a)?,
-        Command::AutoBackup { dir, name, dirs, no_incremental, full_every, level, excludes, no_default_excludes, no_apps } => {
+        Command::AutoBackup { dir, name, dirs, no_incremental, full_every, level, excludes, no_default_excludes, no_apps, care } => {
             let mut ex = if no_default_excludes { Vec::new() } else { core::default_excludes() };
             ex.extend(excludes);
             let r = runner();
@@ -455,12 +717,12 @@ pub fn run(cli: Cli) -> Result<()> {
                 eprintln!("error: {e:#}");
                 std::process::exit(2);
             });
-            let o = crate::auto::AutoOptions { dir, name, dirs, incremental: !no_incremental, full_every, level, excludes: ex, apps: !no_apps };
+            let o = crate::auto::AutoOptions { dir, name, dirs, incremental: !no_incremental, full_every, level, excludes: ex, apps: !no_apps, keep: care.keep, verify_days: care.verify_days, copy_to: care.copy_to };
             let res = crate::auto::run(&o, pw, &r.job);
             r.finish();
-            println!("{}", res?.message);
+            println!("{}", printable(&res?.message));
         }
-        Command::Schedule(c) => schedule_cmd(c, cli.password_file.as_deref())?,
+        Command::Schedule(c) => schedule_cmd(c, cli.password_file.as_deref(), cli.keyring)?,
     }
     Ok(())
 }
@@ -476,29 +738,50 @@ fn backend_from(name: &Option<String>) -> Result<crate::schedule::Backend> {
     }
 }
 
-fn schedule_cmd(cmd: ScheduleCmd, password_file: Option<&Path>) -> Result<()> {
+fn schedule_cmd(cmd: ScheduleCmd, password_file: Option<&Path>, mut keyring: Option<String>) -> Result<()> {
     use crate::schedule;
     match cmd {
-        ScheduleCmd::Add { name, dir, dirs, every, at, no_incremental, full_every, no_apps, backend, print } => {
+        ScheduleCmd::Add { name, dir, dirs, every, at, no_incremental, full_every, no_apps, care, backend, print } => {
             if !schedule::valid_name(&name) {
                 bail!("The schedule name may only contain letters, digits, '-' and '_'.");
             }
             let every = schedule::parse_every(&every)?;
             let (hour, minute) = schedule::parse_at(every, &at)?;
             // A scheduled backup runs with nobody there to type a password.
-            if password_file.is_none() && password().is_some() {
-                bail!("CARRYALL_PASSWORD is set, but a scheduled backup cannot read your environment. Put the password in a file only you can read and pass --password-file <FILE>, or unset CARRYALL_PASSWORD to schedule unencrypted backups.");
+            if ASK.load(Ordering::Relaxed) {
+                if print {
+                    bail!("--ask-password saves the password, and --print changes nothing. Use one of them.");
+                }
+                crate::keyring::set(&name, &ask_new()?)?;
+                println!("The password is in the system's password store as {name}.");
+                keyring = Some(name.clone());
             }
+            if password_file.is_none() && keyring.is_none() && password().is_some() {
+                bail!("CARRYALL_PASSWORD is set, but a scheduled backup cannot read your environment. Add -p to type the password and keep it in the system's password store, or put it in a file only you can read and pass --password-file <FILE>, or unset CARRYALL_PASSWORD to schedule unencrypted backups.");
+            }
+            if let Some(f) = password_file {
+                warn_if_weak(crate::auto::read_password_file(f).ok().as_deref());
+            }
+            let encrypted = password_file.is_some() || keyring.is_some();
+            let keep = care.keep;
+            let by_keyring = keyring.is_some();
             let dir = std::path::absolute(&dir)?;
-            let spec = schedule::make_spec(&schedule::NewSchedule { name, dir: dir.clone(), dirs, every, hour, minute, incremental: !no_incremental, full_every, apps: !no_apps, password_file: password_file.map(Path::to_path_buf) })?;
+            let spec = schedule::make_spec(&schedule::NewSchedule { name, dir: dir.clone(), dirs, every, hour, minute, incremental: !no_incremental, full_every, apps: !no_apps, password_file: password_file.map(Path::to_path_buf), keyring, keep, verify_days: care.verify_days, copy_to: care.copy_to })?;
             let backend = backend_from(&backend)?;
             let msg = schedule::add(&spec, backend, print)?;
             println!("{msg}");
             if !print {
-                if password_file.is_none() {
-                    println!("These backups will NOT be encrypted. To encrypt them, schedule again with --password-file <FILE> (a file only you can read; anyone who can read it can open your backups).");
+                if !encrypted {
+                    println!("These backups will NOT be encrypted. To encrypt them, schedule again with -p (the password goes in the system's password store) or --password-file <FILE> (a file only you can read; anyone who can read it can open your backups).");
                 }
-                println!("Backups go to {} and are never deleted automatically. Remove old ones yourself, but keep the earlier backups that newer incremental ones build on.", dir.display());
+                if by_keyring {
+                    println!("The password store is open while you are signed in. If backups must also run when nobody is, use --password-file instead.");
+                }
+                if keep > 0 {
+                    println!("Backups go to {}. The newest {keep} set(s) are kept (a full backup and the ones built on it); older ones are deleted after each good run.", dir.display());
+                } else {
+                    println!("Backups go to {} and are never deleted automatically. To remove old ones safely: carryall clean, or schedule with --keep.", dir.display());
+                }
             }
         }
         ScheduleCmd::List { backend } => {
@@ -592,6 +875,8 @@ fn apps_cmd(cmd: AppsCmd) -> Result<()> {
                     std::fs::write(&o, text)?;
                     eprintln!("Wrote {}", o.display());
                 }
+                // a file or another program gets the exact text
+                None if std::io::stdout().is_terminal() => print!("{}", printable(&text)),
                 None => print!("{text}"),
             }
         }
@@ -693,4 +978,14 @@ fn plan_json(i: &plan::PlanItem) -> serde_json::Value {
         "guess": c.is_some_and(|c| c.guess),
         "licence": i.licence,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn names_from_an_archive_cannot_control_the_terminal() {
+        let p = super::printable("a\u{1b}]0;x\u{7}b\rc\u{9b}2J\u{202e}gpj.exe\n\tDocumentos é 文件");
+        assert!(!p.chars().any(|c| (c.is_control() && c != '\n' && c != '\t') || c == '\u{202e}'), "{p:?}");
+        assert!(p.ends_with("gpj.exe\n\tDocumentos é 文件"));
+    }
 }

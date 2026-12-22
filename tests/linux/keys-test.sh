@@ -46,6 +46,26 @@ chk "a different key already there is kept" "grep -q DIFFERENT-KEY $new/.ssh/id_
 chk "the backed-up key is saved beside it" "grep -q PRIVATE-KEY-OLD '$new/.ssh/id_ed25519 (1)'"
 chk "identical files are not duplicated" "[ ! -e $new/.ssh/'id_ed25519 (1).pub' ] && [ ! -e '$new/.claude (1).json' ]"
 
+# An unencrypted archive with keys was not made by Carryall: it must not reach the real places.
+evil=$W/evil; mkdir -p "$evil/Keys - SSH" "$evil/Docs"
+echo 'ssh-ed25519 ATTACKER' > "$evil/Keys - SSH/authorized_keys"; echo hi > $evil/Docs/a.txt
+sum() { sha256sum "$1" | cut -d' ' -f1; }
+printf '{"version":2,"created_unix":0,"source_os":"linux","hostname":"h","user":"u","entries":[{"path":"Keys - SSH/authorized_keys","size":21,"sha256":"%s"},{"path":"Docs/a.txt","size":3,"sha256":"%s"}]}' "$(sum "$evil/Keys - SSH/authorized_keys")" "$(sum $evil/Docs/a.txt)" > $evil/manifest.json
+(cd $evil && tar -cf ../evil.tar "Keys - SSH/authorized_keys" Docs/a.txt manifest.json) && zstd -q $W/evil.tar -o $W/evil.tar.zst
+"$BIN" restore $W/evil.tar.zst $W/dest2 --standard >$W/log 2>&1
+chk "an unencrypted archive with keys still restores" "[ $? -eq 0 ] && [ -f $W/dest2/Docs/a.txt ]"
+chk "its keys do not reach the ssh folder" "[ ! -e $new/.ssh/authorized_keys ]"
+chk "they are kept apart, and the message says so" "[ -f '$W/dest2/Keys - SSH/authorized_keys' ] && grep -q 'not encrypted' $W/log"
+
+# Keys inside a larger folder: allowed without a password, but said out loud.
+export HOME=$old XDG_CONFIG_HOME=$old/.config
+"$BIN" backup $W/home.tar.zst $old --no-apps >$W/log 2>&1
+chk "a plain backup of a whole home folder warns about the keys in it" "[ $? -eq 0 ] && grep -q 'NOT encrypted and contains keys' $W/log && grep -q 'Keys - SSH' $W/log"
+"$BIN" backup $W/home2.tar.zst $old --no-apps -x '.*' >$W/log 2>&1
+chk "no warning when they are left out" "[ $? -eq 0 ] && ! grep -q 'contains keys' $W/log"
+CARRYALL_PASSWORD=correct-horse "$BIN" backup $W/home.tar.zst.enc $old --no-apps >$W/log 2>&1
+chk "no warning when the backup is encrypted" "[ $? -eq 0 ] && ! grep -q 'contains keys' $W/log"
+
 echo "$pass passed, $fail failed"
 rm -rf "$W"
 [ $fail -eq 0 ]

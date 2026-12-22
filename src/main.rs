@@ -6,16 +6,22 @@
 mod apps;
 mod auto;
 mod catalog;
+mod cleanup;
 mod cli;
+mod copies;
 mod core;
 mod crypto;
 mod device;
+mod drives;
+mod keyring;
 mod notify;
 mod plan;
+mod remote;
 mod schedule;
 mod secrets;
 mod settings;
 mod shell;
+mod space;
 #[cfg(feature = "gui")]
 mod ui;
 
@@ -26,7 +32,7 @@ fn main() {
         #[cfg(all(windows, feature = "gui", not(debug_assertions)))]
         attach_console();
         if let Err(e) = cli::run(cli::Cli::parse()) {
-            eprintln!("error: {e:#}");
+            eprintln!("error: {}", cli::printable(&format!("{e:#}")));
             std::process::exit(1);
         }
         return;

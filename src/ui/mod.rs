@@ -2,6 +2,8 @@
 
 mod apps_page;
 mod backup;
+mod browse;
+mod copies_page;
 mod demo;
 mod history;
 mod home;
@@ -30,6 +32,7 @@ pub enum Page {
     Home,
     Backup,
     Restore,
+    Copies,
     Apps,
     Verify,
     History,
@@ -37,17 +40,27 @@ pub enum Page {
 }
 
 impl Page {
-    const ALL: [Page; 7] = [Page::Home, Page::Backup, Page::Restore, Page::Apps, Page::Verify, Page::History, Page::Settings];
+    const ALL: [Page; 8] = [Page::Home, Page::Backup, Page::Restore, Page::Copies, Page::Apps, Page::Verify, Page::History, Page::Settings];
 
     fn label(self) -> &'static str {
         match self {
             Page::Home => "Home",
             Page::Backup => "Back up",
             Page::Restore => "Restore",
+            Page::Copies => "Safe copies",
             Page::Apps => "Apps",
-            Page::Verify => "Verify",
+            Page::Verify => "Check a backup",
             Page::History => "History",
             Page::Settings => "Settings",
+        }
+    }
+
+    /// For the narrow side bar.
+    fn short(self) -> &'static str {
+        match self {
+            Page::Copies => "Copies",
+            Page::Verify => "Check",
+            p => p.label(),
         }
     }
 
@@ -56,6 +69,7 @@ impl Page {
             Page::Home => Icon::Home,
             Page::Backup => Icon::Backup,
             Page::Restore => Icon::Restore,
+            Page::Copies => Icon::Disk,
             Page::Apps => Icon::Archive,
             Page::Verify => Icon::ShieldCheck,
             Page::History => Icon::Clock,
@@ -69,6 +83,10 @@ pub enum Kind {
     Backup,
     Restore,
     Verify,
+    /// Bringing the newest backup to the places that have no copy of it yet.
+    Copy,
+    /// Signing in to an online account through rclone.
+    Connect,
 }
 
 pub struct Running {
@@ -112,14 +130,17 @@ pub struct App {
     page: Page,
     page_since: f64,
     applied_theme: Option<ThemePref>,
+    applied_scale: u16,
     running: Option<Running>,
     toasts: Vec<Toast>,
     result: Option<ResultCard>,
     backup: backup::State,
     restore: restore::State,
     verify: verify::State,
+    copies: copies_page::State,
     apps: apps_page::State,
     settings_state: settings_page::State,
+    history: history::State,
     pending_go: Option<Page>,
     shortcuts_open: bool,
     demo: Option<demo::Demo>,
@@ -156,15 +177,18 @@ impl App {
             backup: backup::State::new(&settings),
             restore: restore::State::new(&settings),
             verify: verify::State::default(),
+            copies: copies_page::State::default(),
             apps: apps_page::State::default(),
             settings,
             page: Page::Home,
             page_since: 0.0,
             applied_theme: None,
+            applied_scale: 100,
             running: None,
             toasts: Vec::new(),
             result: None,
             settings_state: settings_page::State::default(),
+            history: history::State::default(),
             pending_go: None,
             shortcuts_open: false,
             demo,
@@ -182,6 +206,11 @@ impl App {
                 ThemePref::Dark => egui::ThemePreference::Dark,
             });
             self.applied_theme = Some(self.settings.theme);
+        }
+        // only when the setting changes, so Ctrl and + or - still work
+        if self.applied_scale != self.settings.text_scale {
+            ctx.set_zoom_factor(f32::from(self.settings.text_scale.clamp(100, 200)) / 100.0);
+            self.applied_scale = self.settings.text_scale;
         }
     }
 
@@ -286,13 +315,22 @@ impl App {
             Kind::Backup => Page::Backup,
             Kind::Restore => Page::Restore,
             Kind::Verify => Page::Verify,
+            Kind::Copy | Kind::Connect => Page::Copies,
         };
         match res {
             Ok(rep) => {
                 if let Some(rec) = rep.record.clone() {
+                    self.settings.last_spot = Some(crate::drives::at(&rec.path));
                     self.settings.record_backup(rec);
                     self.save();
                 }
+                if let Some(name) = rep.path.as_ref().filter(|_| !rep.copied.is_empty()).and_then(|p| p.file_name()) {
+                    for c in self.settings.copies.iter_mut().filter(|c| rep.copied.contains(&c.to)) {
+                        (c.last, c.last_unix) = (name.to_string_lossy().into_owned(), core::now_unix());
+                    }
+                    self.save();
+                }
+                self.copies.refresh();
                 if run.kind == Kind::Verify {
                     if let Some(a) = &run.archive {
                         self.settings.record_verify(a, true);
@@ -342,7 +380,7 @@ impl App {
 
     fn handle_input(&mut self, ctx: &Context) {
         let (cmd, keys, f1, esc) = ctx.input(|i| {
-            let nums = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7].map(|k| i.key_pressed(k));
+            let nums = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8].map(|k| i.key_pressed(k));
             (i.modifiers.command, nums, i.key_pressed(Key::F1), i.key_pressed(Key::Escape))
         });
         if self.busy() {
@@ -398,6 +436,7 @@ impl App {
         ui.vertical_centered(|ui| {
             ui.add_space((ui.available_height() / 2.0 - 110.0).max(24.0));
             ui.label(RichText::new("Carryall").font(theme::font_h(40.0)).color(p.text));
+            ui.label(RichText::new("Keeps your files safe, and brings them along to a new computer.").size(15.0).color(p.muted));
             ui.label(RichText::new("What would you like to do?").size(15.0).color(p.muted));
             ui.add_space(28.0);
             let width = 2.0 * 180.0 + 14.0;
@@ -412,6 +451,8 @@ impl App {
                     }
                 });
             });
+            ui.add_space(10.0);
+            ui.label(RichText::new("Back up saves your files somewhere safe. Restore brings them back from a backup you made.").size(13.0).color(p.muted));
         });
         if let Some(page) = pick {
             self.settings.welcomed = true;
@@ -437,6 +478,18 @@ impl App {
         });
         ui.add_space(18.0);
         for (n, page) in Page::ALL.into_iter().enumerate() {
+            // what people come for, then looking after the backups, then the rest
+            if let Some(caption) = [(4, "TOOLS"), (7, "APP")].iter().find(|c| c.0 == n).map(|c| c.1) {
+                ui.add_space(10.0);
+                if compact {
+                    widgets::divider(ui);
+                } else {
+                    ui.horizontal(|ui| {
+                        ui.add_space(8.0);
+                        ui.label(RichText::new(caption).font(theme::font_sb(10.5)).color(p.faint));
+                    });
+                }
+            }
             self.nav_item(ui, ctx, page, n, compact);
         }
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
@@ -469,7 +522,7 @@ impl App {
 
     fn nav_item(&mut self, ui: &mut Ui, ctx: &Context, page: Page, n: usize, compact: bool) {
         let p = theme::pal(ui);
-        let size = vec2(ui.available_width(), 40.0);
+        let size = vec2(ui.available_width(), if compact { 50.0 } else { 38.0 });
         let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
         let sel = self.page == page;
         let t_sel = ctx.animate_bool_with_time(resp.id.with("sel"), sel, 0.18);
@@ -482,12 +535,17 @@ impl App {
         }
         let fg = p.muted.lerp_to_gamma(p.text, t_hov.max(t_sel)).lerp_to_gamma(p.accent_text_on_soft(), t_sel);
         let ix = if compact { rect.center().x } else { rect.left() + 26.0 };
-        icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(ix, rect.center().y), vec2(20.0, 20.0)), page.icon(), fg, bg);
-        if !compact {
+        icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(ix, rect.center().y - if compact { 8.0 } else { 0.0 }), vec2(20.0, 20.0)), page.icon(), fg, bg);
+        if compact {
+            // an icon alone is a riddle
+            ui.painter().text(pos2(ix, rect.bottom() - 11.0), Align2::CENTER_CENTER, page.short(), theme::font(11.0), fg);
+        } else {
             ui.painter().text(pos2(rect.left() + 46.0, rect.center().y), Align2::LEFT_CENTER, page.label(), if sel { theme::font_sb(14.0) } else { theme::font(14.0) }, fg);
             let hint = format!("Ctrl+{}", n + 1);
             ui.painter().text(pos2(rect.right() - 10.0, rect.center().y), Align2::RIGHT_CENTER, hint, theme::font(11.0), p.faint.gamma_multiply(t_hov.max(0.0)));
         }
+        widgets::focus_ring(ui, rect, 10.0, &resp);
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, sel, page.label()));
         let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
         let resp = if compact { resp.on_hover_text(page.label()) } else { resp };
         if resp.clicked() {
@@ -522,7 +580,8 @@ impl App {
                 });
             });
         }
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        // each page remembers its own place
+        egui::ScrollArea::vertical().id_salt(("page", self.page as u8)).auto_shrink([false, false]).show(ui, |ui| {
             ui.set_opacity(ease);
             ui.add_space((1.0 - ease) * 14.0);
             let avail = ui.available_width();
@@ -539,6 +598,7 @@ impl App {
                         Page::Home => self.home_ui(ui, ctx),
                         Page::Backup => self.backup_ui(ui, ctx),
                         Page::Restore => self.restore_ui(ui, ctx),
+                        Page::Copies => self.copies_ui(ui, ctx),
                         Page::Apps => self.apps_ui(ui, ctx),
                         Page::Verify => self.verify_ui(ui, ctx),
                         Page::History => self.history_ui(ui, ctx),
@@ -569,7 +629,7 @@ impl App {
                 if r.app_list.is_some() && widgets::button_i(ui, "Show app list", Btn::Secondary, true, Some(Icon::Archive)).clicked() {
                     reveal_list = true;
                 }
-                if r.can_verify && widgets::button_i(ui, "Verify now", Btn::Secondary, true, Some(Icon::ShieldCheck)).clicked() {
+                if r.can_verify && widgets::button_i(ui, "Check it now", Btn::Secondary, true, Some(Icon::ShieldCheck)).clicked() {
                     verify = true;
                 }
                 if widgets::button_i(ui, "Dismiss", Btn::Ghost, true, Some(Icon::X)).clicked() {
@@ -639,6 +699,8 @@ impl App {
             Kind::Backup => Icon::Backup,
             Kind::Restore => Icon::Restore,
             Kind::Verify => Icon::ShieldCheck,
+            Kind::Copy => Icon::Disk,
+            Kind::Connect => Icon::Cloud,
         };
         let mut do_cancel = false;
         egui::Modal::new(Id::unique("job_modal")).backdrop_color(Color32::from_black_alpha(if p.dark { 170 } else { 100 })).show(ctx, |ui| {
@@ -652,7 +714,7 @@ impl App {
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     ui.label(RichText::new(&run.title).font(theme::font_h(18.0)).color(p.text));
-                    ui.label(RichText::new(if cancelled { "Cancelling…" } else { phase }).color(p.muted));
+                    ui.label(RichText::new(if cancelled { "Cancelling…" } else if run.kind == Kind::Connect { "Waiting for you. Come back here when the browser says it is done." } else { phase }).color(p.muted));
                 });
             });
             ui.add_space(6.0);
@@ -698,7 +760,7 @@ impl App {
             return;
         }
         let p = theme::pal_ctx(ctx);
-        let rows: [(&str, &str); 6] = [("Ctrl + 1 … 7", "Switch page"), ("F1", "Show or hide this help"), ("Esc", "Close dialogs"), ("Tab / Shift + Tab", "Move between controls"), ("Space / Enter", "Press the focused button"), ("Drop a file or folder", "Open a backup, an app list, or add a folder")];
+        let rows: [(&str, &str); 7] = [("Ctrl + 1 … 8", "Switch page"), ("Ctrl + plus / minus", "Larger or smaller text"), ("F1", "Show or hide this help"), ("Esc", "Close dialogs"), ("Tab / Shift + Tab", "Move between controls"), ("Space / Enter", "Press the focused button"), ("Drop a file or folder", "Open a backup, an app list, or add a folder")];
         let m = egui::Modal::new(Id::unique("shortcuts")).show(ctx, |ui| {
             Frame::new().inner_margin(Margin::same(10)).show(ui, |ui| {
             ui.set_width(400.0);
@@ -788,8 +850,9 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         self.apply_theme(&ctx);
         self.poll(&ctx);
-        let (a, b, c, d) = (self.apps.poll(&ctx), self.backup.poll(&ctx, &self.settings), self.restore.poll(), self.verify.poll());
-        if a || b || c || d {
+        let (a, b, c, d) = (self.apps.poll(&ctx), self.backup.poll(&ctx, &self.settings), self.restore.poll(ctx.clone()), self.verify.poll());
+        let e = matches!(self.page, Page::Home | Page::Backup | Page::Copies) && self.selftest.is_none() && self.copies.poll(&ctx, &self.settings);
+        if a || b || c || d || e {
             ctx.request_repaint();
         }
         self.handle_input(&ctx);
@@ -805,13 +868,14 @@ impl eframe::App for App {
         let p = theme::pal_ctx(&ctx);
         let compact = ui.max_rect().width() < 880.0;
         egui::Panel::left("nav")
-            .exact_size(if compact { 68.0 } else { 232.0 })
+            .exact_size(if compact { 84.0 } else { 232.0 })
             .resizable(false)
             .frame(Frame::new().fill(p.sidebar).inner_margin(Margin::symmetric(if compact { 10 } else { 14 }, 18)).stroke(Stroke::new(1.0, p.border)))
             .show(ui, |ui| self.sidebar(ui, &ctx, compact));
         egui::CentralPanel::default().frame(Frame::new().fill(p.bg).inner_margin(Margin::symmetric(28, 22))).show(ui, |ui| self.page_ui(ui, &ctx));
 
         self.job_modal(&ctx);
+        self.preview_modal(&ctx);
         self.shortcuts_modal(&ctx);
         self.drop_overlay(&ctx);
         self.toasts_ui(&ctx);
