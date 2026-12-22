@@ -4,7 +4,7 @@
 %global _build_id_links none
 
 Name:           carryall
-Version:        %{?pkgversion}%{!?pkgversion:0.1.4}
+Version:        %{?pkgversion}%{!?pkgversion:0.1.5}
 Release:        1%{?dist}
 Summary:        Carry your files and app list between Windows and Linux
 License:        GPL-3.0-or-later
@@ -60,6 +60,9 @@ install -Dm644 %{_sourcedir}/THIRD-PARTY-LICENSES.txt %{buildroot}%{_licensedir}
 %license %{_licensedir}/%{name}/THIRD-PARTY-LICENSES.txt
 
 %changelog
+* Tue Dec 22 2026 Jyothi Vikrama Simha Reddy Dirisinapu <169219183+jvikramsrd@users.noreply.github.com> - 0.1.5-1
+- The licence is now GPL-3.0-or-later; the licences of the libraries inside are included
+- App suggestions: PuTTY and Syncthing on RHEL relatives, EPEL setup on Oracle Linux
 * Tue Dec 22 2026 Jyothi Vikrama Simha Reddy Dirisinapu <169219183+jvikramsrd@users.noreply.github.com> - 0.1.4-1
 - Safe copies on other drives and online, with the 3-2-1 rule on the Home page; drives are detected
 - Restore single files, preview a restore, remove old backups, text size setting
