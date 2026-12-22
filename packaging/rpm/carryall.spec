@@ -4,7 +4,7 @@
 %global _build_id_links none
 
 Name:           carryall
-Version:        %{?pkgversion}%{!?pkgversion:0.1.5}
+Version:        %{?pkgversion}%{!?pkgversion:0.1.6}
 Release:        1%{?dist}
 Summary:        Carry your files and app list between Windows and Linux
 License:        GPL-3.0-or-later
@@ -60,6 +60,10 @@ install -Dm644 %{_sourcedir}/THIRD-PARTY-LICENSES.txt %{buildroot}%{_licensedir}
 %license %{_licensedir}/%{name}/THIRD-PARTY-LICENSES.txt
 
 %changelog
+* Tue Dec 22 2026 Jyothi Vikrama Simha Reddy Dirisinapu <169219183+jvikramsrd@users.noreply.github.com> - 0.1.6-1
+- Small icons for cards, folders and app groups, and a drawing on the first screen
+- Narrow windows: buttons no longer cover text on the Home and Apps pages
+
 * Tue Dec 22 2026 Jyothi Vikrama Simha Reddy Dirisinapu <169219183+jvikramsrd@users.noreply.github.com> - 0.1.5-1
 - The licence is now GPL-3.0-or-later; the licences of the libraries inside are included
 - App suggestions: PuTTY and Syncthing on RHEL relatives, EPEL setup on Oracle Linux

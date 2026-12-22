@@ -103,8 +103,8 @@ cargo build --release --no-default-features --target x86_64-unknown-linux-musl
 support, for example AlmaLinux 9, which has glibc 2.34):
 
 ```sh
-packaging/deb/build-deb.sh target/release/carryall dist 0.1.5     # needs dpkg-deb
-packaging/rpm/build-rpm.sh target/release/carryall dist 0.1.5     # needs rpmbuild
+packaging/deb/build-deb.sh target/release/carryall dist 0.1.6     # needs dpkg-deb
+packaging/rpm/build-rpm.sh target/release/carryall dist 0.1.6     # needs rpmbuild
 ```
 
 ## Moving to another system, step by step
