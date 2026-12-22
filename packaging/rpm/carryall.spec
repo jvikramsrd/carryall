@@ -7,7 +7,7 @@ Name:           carryall
 Version:        %{?pkgversion}%{!?pkgversion:0.1.4}
 Release:        1%{?dist}
 Summary:        Carry your files and app list between Windows and Linux
-License:        MIT
+License:        GPL-3.0-or-later
 URL:            https://github.com/jvikramsrd/carryall
 BuildArch:      x86_64
 Recommends:     xdg-desktop-portal

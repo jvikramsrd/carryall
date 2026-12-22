@@ -756,4 +756,10 @@ single very large file no longer looks paused.
 
 ## License
 
-MIT, see [LICENSE](LICENSE).
+Copyright (C) 2026 Jyothi Vikrama Simha Reddy Dirisinapu. See [AUTHORS.md](AUTHORS.md).
+
+Carryall is free software under the GNU General Public License, version 3 or (at your option) any later version: see
+[LICENSE](LICENSE). You may use, change and share it. If you share a changed version, you must share its source code under
+the same licence and keep the copyright notices. It comes with no warranty.
+
+Version 0.1.4 and earlier were released under the MIT licence, and those versions stay under it.

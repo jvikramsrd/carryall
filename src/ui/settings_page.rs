@@ -502,7 +502,7 @@ impl App {
         widgets::card(ui, |ui| {
             widgets::card_title(ui, "About", None);
             ui.label(RichText::new(format!("Carryall {}", env!("CARGO_PKG_VERSION"))).font(theme::font_sb(14.0)).color(p.text));
-            ui.label(RichText::new("Free and open source (MIT). Backups are plain tar + zstd files; encrypted ones use Argon2id and XChaCha20-Poly1305.").size(12.5).color(p.muted));
+            ui.label(RichText::new("Free and open source (GPL-3.0), by Jyothi Vikrama Simha Reddy Dirisinapu. Backups are plain tar + zstd files; encrypted ones use Argon2id and XChaCha20-Poly1305.").size(12.5).color(p.muted));
             ui.add_space(4.0);
             if widgets::button_i(ui, "Keyboard shortcuts", Btn::Secondary, true, Some(Icon::Keyboard)).clicked() {
                 shortcuts = true;
