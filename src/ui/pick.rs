@@ -121,7 +121,7 @@ impl ArchivePick {
             self.start_chain(ctx);
         }
         widgets::card(ui, |ui| {
-            widgets::card_title(ui, title, Some(hint));
+            widgets::card_title(ui, Icon::Archive, title, Some(hint));
             ui.horizontal(|ui| {
                 let label = self.path.as_ref().map(|p| util::short_path(p)).unwrap_or_else(|| "No file chosen. Pick one or drop it here.".into());
                 ui.label(RichText::new(widgets::fit_path(ui, &label, 155.0)).color(if self.path.is_some() { p.text } else { p.muted }));

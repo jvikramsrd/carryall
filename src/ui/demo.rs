@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::time::{Duration, Instant};
 
-const STAGES: [&str; 15] = ["01-home", "02-backup", "03-progress", "04-restore", "05-apps", "06-apps-install", "07-history", "08-settings", "09-home-dark", "10-restore-incremental", "11-restore-files", "12-restore-preview", "13-clean-up", "14-safe-copies", "15-licences"];
+const STAGES: [&str; 16] = ["01-home", "02-backup", "03-progress", "04-restore", "05-apps", "06-apps-install", "07-history", "08-settings", "09-home-dark", "10-restore-incremental", "11-restore-files", "12-restore-preview", "13-clean-up", "14-safe-copies", "15-licences", "16-welcome"];
 
 pub struct Demo {
     dir: PathBuf,
@@ -24,6 +24,11 @@ pub struct Demo {
 }
 
 impl Demo {
+    /// The picture of the first start, which has no page of its own.
+    pub fn welcome(&self) -> bool {
+        self.stage >= 15 // the counter moves on just before the picture is taken
+    }
+
     pub fn from_env() -> Option<Demo> {
         std::env::var_os("CARRYALL_SCREENSHOTS").map(|d| Demo { dir: PathBuf::from(d), stage: 0, frames: 0, pending: Arc::new(AtomicBool::new(false)), keep: None })
     }
@@ -48,6 +53,10 @@ impl App {
             if let (Ok(w), Ok(h)) = (w.trim().parse::<f32>(), h.trim().parse::<f32>()) {
                 size = egui::vec2(w.clamp(300.0, 4000.0), h.clamp(300.0, 4000.0));
             }
+        }
+        // CARRYALL_SCREENSHOT_TEXT=145 renders every screen with larger text, as chosen in Settings.
+        if let Some(t) = std::env::var("CARRYALL_SCREENSHOT_TEXT").ok().and_then(|v| v.trim().parse().ok()) {
+            self.settings.text_scale = t;
         }
         ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
         // CARRYALL_SCREENSHOT_THEME=dark renders every screen in the dark theme (to check it); by default only one is.

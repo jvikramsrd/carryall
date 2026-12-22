@@ -54,18 +54,31 @@ impl App {
         if let Some(f) = found.filter(|f| f.newest.is_some()) {
             let rule = f.rule(&self.settings);
             widgets::card(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.set_max_width((ui.available_width() - 190.0).max(150.0));
-                        widgets::card_title(ui, if rule.met() { "Safe, even when things go really wrong" } else { "Make your backup safer" }, None);
+                let met = rule.met();
+                let title = |ui: &mut Ui| widgets::card_title(ui, if met { Icon::ShieldCheck } else { Icon::Shield }, if met { "Safe, even when things go really wrong" } else { "Make your backup safer" }, None);
+                let button = |ui: &mut Ui| widgets::button_i(ui, if met { "See the copies" } else { "Add a safe copy" }, if met { Btn::Ghost } else { Btn::Primary }, true, Some(Icon::Disk)).clicked();
+                // the button stands beside the heading, or last where there is no room for both
+                let wide = ui.available_width() > 400.0;
+                let mut open = false;
+                if wide {
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.set_max_width((ui.available_width() - 190.0).max(150.0));
+                            title(ui);
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::TOP), |ui| open = button(ui));
                     });
-                    ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
-                        if widgets::button_i(ui, if rule.met() { "See the copies" } else { "Add a safe copy" }, if rule.met() { Btn::Ghost } else { Btn::Primary }, true, Some(Icon::Disk)).clicked() {
-                            go = Some(Page::Copies);
-                        }
-                    });
-                });
+                } else {
+                    title(ui);
+                }
                 super::copies_page::rule_rows(ui, &rule, f.main.as_ref().is_some_and(|m| f.same_drive(m)));
+                if !wide {
+                    ui.add_space(4.0);
+                    open = button(ui);
+                }
+                if open {
+                    go = Some(Page::Copies);
+                }
             });
         }
 
@@ -98,7 +111,7 @@ impl App {
 
         // Quick actions
         widgets::card(ui, |ui| {
-            widgets::card_title(ui, "Moving to another system?", Some("Carryall keeps a list of the apps on your old computer, so you always know what you had. Installing them on the new one is optional."));
+            widgets::card_title(ui, Icon::Monitor, "Moving to another system?", Some("Carryall keeps a list of the apps on your old computer, so you always know what you had. Installing them on the new one is optional."));
             ui.horizontal_wrapped(|ui| {
                 if widgets::button_i(ui, "See my apps", Btn::Secondary, true, Some(Icon::Archive)).clicked() {
                     go = Some(Page::Apps);
@@ -113,7 +126,7 @@ impl App {
         if !hist.is_empty() {
             widgets::card(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Recent backups").font(theme::font_h(17.0)).color(p.text));
+                    widgets::heading(ui, Icon::Clock, "Recent backups");
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if widgets::button(ui, "See all", Btn::Ghost, true).clicked() {
                             go = Some(Page::History);

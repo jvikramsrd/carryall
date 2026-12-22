@@ -436,7 +436,12 @@ impl App {
         let p = theme::pal(ui);
         let mut pick: Option<Page> = None;
         ui.vertical_centered(|ui| {
-            ui.add_space((ui.available_height() / 2.0 - 110.0).max(24.0));
+            let picture = ui.available_height() > 420.0; // a very low window needs the room for the buttons
+            ui.add_space((ui.available_height() / 2.0 - if picture { 165.0 } else { 110.0 }).max(24.0));
+            if picture {
+                widgets::journey(ui);
+                ui.add_space(14.0);
+            }
             ui.label(RichText::new("Carryall").font(theme::font_h(40.0)).color(p.text));
             ui.label(RichText::new("Keeps your files safe, and brings them along to a new computer.").size(15.0).color(p.muted));
             ui.label(RichText::new("What would you like to do?").size(15.0).color(p.muted));
@@ -892,10 +897,11 @@ impl eframe::App for App {
         self.handle_input(&ctx);
 
         // Only on the very first start: nothing but the two things people come for.
-        if !self.settings.welcomed && self.settings.history.is_empty() && self.demo.is_none() && self.selftest.is_none() {
+        if !self.settings.welcomed && (self.settings.history.is_empty() && self.demo.is_none() || self.demo.as_ref().is_some_and(|d| d.welcome())) && self.selftest.is_none() {
             let p = theme::pal_ctx(&ctx);
             egui::CentralPanel::default().frame(Frame::new().fill(p.bg)).show(ui, |ui| self.welcome_ui(ui, &ctx));
             self.toasts_ui(&ctx);
+            self.demo_tick(&ctx);
             return;
         }
 

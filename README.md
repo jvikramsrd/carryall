@@ -39,8 +39,8 @@ anything by itself.**
 | ![Settings](docs/screenshots/08-settings.png) | ![Dark theme](docs/screenshots/09-home-dark.png) |
 | **Restore single files** | **Preview a restore** |
 | ![Restore single files](docs/screenshots/11-restore-files.png) | ![Preview](docs/screenshots/12-restore-preview.png) |
-| **Remove old backups** | |
-| ![Remove old backups](docs/screenshots/13-clean-up.png) | |
+| **Remove old backups** | **The first start** |
+| ![Remove old backups](docs/screenshots/13-clean-up.png) | ![First start](docs/screenshots/16-welcome.png) |
 
 *Screens rendered by the app itself with sample data (see [Development](#development)).*
 
@@ -700,6 +700,7 @@ your real settings or reads this computer's app settings folders):
 ```powershell
 $env:CARRYALL_SCREENSHOTS = "docs\screenshots"; cargo run
 $env:CARRYALL_SCREENSHOT_THEME = "dark"     # optional: render every screen in the dark theme to check it
+$env:CARRYALL_SCREENSHOT_TEXT = "145"       # optional: render every screen with larger text to check it
 ```
 
 Layout:

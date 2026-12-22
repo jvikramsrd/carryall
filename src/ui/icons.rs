@@ -34,6 +34,59 @@ pub enum Icon {
     Keyboard,
     Linux,
     Windows,
+    Doc,
+    Image,
+    Music,
+    Video,
+    Download,
+    Key,
+    Globe,
+    Chat,
+    Code,
+    Mail,
+    Game,
+    Pencil,
+    Briefcase,
+    Grid,
+    Filter,
+    Copies,
+    Pin,
+    Steps,
+}
+
+/// The small picture beside a folder, by the name Carryall gives it.
+pub fn for_folder(label: &str) -> Icon {
+    if crate::secrets::is_label(label) {
+        return Icon::Key;
+    }
+    match label {
+        "Documents" => Icon::Doc,
+        "Pictures" => Icon::Image,
+        "Music" => Icon::Music,
+        "Videos" => Icon::Video,
+        "Desktop" => Icon::Monitor,
+        "Downloads" => Icon::Download,
+        _ => Icon::Folder,
+    }
+}
+
+/// The small picture beside a group of apps in the list.
+pub fn for_apps(category: &str) -> Icon {
+    match category {
+        "Browsers" => Icon::Globe,
+        "Chat" => Icon::Chat,
+        "Development" => Icon::Code,
+        "Documents" => Icon::Doc,
+        "Email" => Icon::Mail,
+        "Games" => Icon::Game,
+        "Graphics" => Icon::Image,
+        "Media" => Icon::Music,
+        "Notes" => Icon::Pencil,
+        "Office" => Icon::Briefcase,
+        "Security" => Icon::Lock,
+        "Utilities" => Icon::Sliders,
+        _ => Icon::Grid,
+    }
 }
 
 struct Pen<'a> {
@@ -208,6 +261,92 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32, bg: Color32) {
             }
             pen.line(&[(7.5, 14.0), (16.5, 14.0)]);
         }
+        Icon::Doc => {
+            pen.closed(&[(5.5, 3.0), (14.0, 3.0), (18.5, 7.5), (18.5, 21.0), (5.5, 21.0)]);
+            for (y, x) in [(10.5, 15.0), (14.0, 15.0), (17.5, 12.5)] {
+                pen.line(&[(9.0, y), (x, y)]);
+            }
+        }
+        Icon::Image => {
+            pen.rrect(3.0, 4.5, 21.0, 19.5, 2.5);
+            pen.circle(8.3, 9.3, 1.6);
+            pen.line(&[(3.5, 17.5), (9.0, 13.0), (12.0, 15.5), (16.0, 11.0), (20.5, 15.5)]);
+        }
+        Icon::Music => {
+            pen.circle(7.0, 17.5, 2.7);
+            pen.circle(17.0, 15.5, 2.7);
+            pen.line(&[(9.7, 17.5), (9.7, 6.0), (19.7, 4.0), (19.7, 15.5)]);
+        }
+        Icon::Video => {
+            pen.rrect(3.0, 5.0, 21.0, 19.0, 2.5);
+            pen.closed(&[(10.0, 9.0), (15.0, 12.0), (10.0, 15.0)]);
+        }
+        Icon::Download => {
+            pen.circle(12.0, 12.0, 9.0);
+            pen.line(&[(12.0, 7.5), (12.0, 16.0)]);
+            pen.line(&[(8.5, 12.7), (12.0, 16.2), (15.5, 12.7)]);
+        }
+        Icon::Key => {
+            pen.circle(7.5, 15.5, 4.0);
+            pen.line(&[(10.4, 12.6), (20.0, 3.0)]);
+            pen.line(&[(15.5, 7.5), (18.5, 10.5)]);
+            pen.line(&[(18.3, 4.7), (20.8, 7.2)]);
+        }
+        Icon::Globe => {
+            pen.circle(12.0, 12.0, 9.0);
+            pen.line(&[(3.0, 12.0), (21.0, 12.0)]);
+            let side = |k: f32| -> Vec<(f32, f32)> { pen.arc(12.0, 12.0, 9.0, -PI / 2.0, PI / 2.0).into_iter().map(|(x, y)| (12.0 + (x - 12.0) * k, y)).collect() };
+            pen.line(&side(0.45));
+            pen.line(&side(-0.45));
+        }
+        Icon::Chat => {
+            pen.closed(&[(4.0, 4.5), (20.0, 4.5), (20.0, 16.0), (11.0, 16.0), (6.5, 20.0), (6.5, 16.0), (4.0, 16.0)]);
+        }
+        Icon::Code => {
+            pen.line(&[(8.0, 7.0), (3.0, 12.0), (8.0, 17.0)]);
+            pen.line(&[(16.0, 7.0), (21.0, 12.0), (16.0, 17.0)]);
+        }
+        Icon::Mail => {
+            pen.rrect(3.0, 5.0, 21.0, 19.0, 2.0);
+            pen.line(&[(3.8, 6.8), (12.0, 13.0), (20.2, 6.8)]);
+        }
+        Icon::Game => {
+            pen.rrect(2.5, 7.0, 21.5, 18.0, 5.0);
+            pen.line(&[(6.0, 12.5), (10.0, 12.5)]);
+            pen.line(&[(8.0, 10.5), (8.0, 14.5)]);
+            pen.dot(15.0, 13.8, 1.1);
+            pen.dot(17.6, 11.2, 1.1);
+        }
+        Icon::Pencil => {
+            pen.closed(&[(4.0, 20.0), (5.0, 15.5), (16.0, 4.5), (19.5, 8.0), (8.5, 19.0)]);
+        }
+        Icon::Briefcase => {
+            pen.rrect(3.0, 8.0, 21.0, 19.5, 2.0);
+            pen.line(&[(8.5, 8.0), (8.5, 4.5), (15.5, 4.5), (15.5, 8.0)]);
+            pen.line(&[(3.0, 13.0), (21.0, 13.0)]);
+        }
+        Icon::Grid => {
+            for (x, y) in [(4.0, 4.0), (14.0, 4.0), (4.0, 14.0), (14.0, 14.0)] {
+                pen.rrect(x, y, x + 6.0, y + 6.0, 1.5);
+            }
+        }
+        Icon::Filter => pen.closed(&[(3.5, 4.5), (20.5, 4.5), (14.0, 12.5), (14.0, 18.0), (10.0, 20.0), (10.0, 12.5)]),
+        Icon::Copies => {
+            pen.rrect(8.5, 8.5, 20.5, 20.5, 2.0);
+            pen.line(&[(5.5, 15.5), (3.5, 15.5), (3.5, 3.5), (15.5, 3.5), (15.5, 5.5)]);
+        }
+        Icon::Pin => {
+            let mut pts = pen.arc(12.0, 9.5, 6.5, PI * 0.9, PI * 2.1);
+            pts.push((12.0, 21.0));
+            pen.closed(&pts);
+            pen.circle(12.0, 9.5, 2.2);
+        }
+        Icon::Steps => {
+            for y in [6.0, 12.0, 18.0] {
+                pen.line(&[(3.5, y), (5.0, y + 1.5), (8.0, y - 1.8)]);
+                pen.line(&[(11.5, y), (20.5, y)]);
+            }
+        }
         Icon::Windows => {
             let q = |x0: f32, y0: f32| {
                 p.rect_filled(Rect::from_min_max(pen.pt(x0, y0), pen.pt(x0 + 7.6, y0 + 7.6)), 1.0, color);
@@ -226,5 +365,22 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32, bg: Color32) {
             p.circle_filled(pen.pt(13.8, 8.0), 1.0 * s, color);
             pen.line(&[(10.5, 10.5), (12.0, 11.5), (13.5, 10.5)]);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_group_of_apps_and_usual_folder_has_its_own_picture() {
+        let c = include_str!("../../data/catalog.json");
+        for cat in c.split("\"cat\": \"").skip(1).filter_map(|s| s.split('"').next()) {
+            assert_ne!(for_apps(cat), Icon::Grid, "{cat} has no picture");
+        }
+        for f in ["Documents", "Pictures", "Music", "Videos", "Desktop", "Downloads", "Keys - SSH"] {
+            assert_ne!(for_folder(f), Icon::Folder, "{f} has no picture");
+        }
+        assert_eq!(for_folder("Projects"), Icon::Folder);
     }
 }

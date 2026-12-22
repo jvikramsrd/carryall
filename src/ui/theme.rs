@@ -91,6 +91,24 @@ pub fn pal_ctx(ctx: &egui::Context) -> &'static Pal {
     if ctx.global_style().visuals.dark_mode { &DARK } else { &LIGHT }
 }
 
+/// Quiet colours that tell the usual folders apart: the picture, and the square behind it.
+pub fn folder_colours(p: &Pal, icon: super::icons::Icon) -> (Color32, Color32) {
+    use super::icons::Icon;
+    let c = Color32::from_rgb;
+    match (icon, p.dark) {
+        (Icon::Doc, false) => (c(48, 94, 148), c(229, 238, 248)),
+        (Icon::Doc, true) => (c(134, 178, 226), c(18, 30, 44)),
+        (Icon::Image, false) => (c(122, 76, 138), c(243, 234, 247)),
+        (Icon::Image, true) => (c(204, 162, 218), c(37, 24, 42)),
+        (Icon::Music, false) => (c(164, 68, 50), c(251, 235, 230)),
+        (Icon::Music, true) => (c(234, 154, 134), c(45, 24, 19)),
+        (Icon::Video, false) => (c(22, 108, 116), c(224, 243, 244)),
+        (Icon::Video, true) => (c(116, 200, 208), c(12, 36, 39)),
+        (Icon::Key, _) => (p.warn, p.warn_soft),
+        _ => (p.accent_text, p.accent_soft),
+    }
+}
+
 pub fn semibold() -> FontFamily {
     FontFamily::Name("semibold".into())
 }
@@ -255,6 +273,11 @@ mod tests {
             ];
             for (what, fg, bg) in pairs {
                 assert!(contrast(fg, bg) >= 4.5, "{what} (dark: {}): {:.2}", p.dark, contrast(fg, bg));
+            }
+            use crate::ui::icons::Icon;
+            for icon in [Icon::Doc, Icon::Image, Icon::Music, Icon::Video, Icon::Key, Icon::Folder] {
+                let (fg, bg) = folder_colours(p, icon);
+                assert!(contrast(fg, bg) >= 4.5, "{icon:?} (dark: {}): {:.2}", p.dark, contrast(fg, bg));
             }
         }
     }
