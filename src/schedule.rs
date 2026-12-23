@@ -477,12 +477,67 @@ pub fn cron_program(line: &str) -> Option<String> {
     Some(rest[..end].replace("\\%", "%"))
 }
 
+/// The inverse of `xml_text`.
+fn task_text(xml: &str) -> String {
+    xml.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
+}
+
 /// The program a Task Scheduler task starts (its XML's `<Command>`), or `None` when it cannot be read with certainty.
 pub fn task_program(xml: &str) -> Option<String> {
     let c = xml.split("<Command>").nth(1)?.split("</Command>").next()?;
-    let c = c.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&");
+    let c = task_text(c);
     let c = c.trim().trim_matches('"');
     (!c.is_empty() && !c.contains('\u{fffd}')).then(|| c.to_string())
+}
+
+/// The folder a schedule saves to: the word after `--dir` in the service file, crontab line or task XML.
+pub fn saves_to(job: &str) -> Option<PathBuf> {
+    let dir = if let Some((_, rest)) = job.split_once("\"--dir\" ") {
+        systemd_program(&format!("ExecStart={rest}"))?
+    } else if let Some((_, rest)) = job.split_once("'--dir' ") {
+        cron_program(&format!("* * * * * {rest}"))?
+    } else {
+        let a = task_text(job.split("<Arguments>").nth(1)?.split("</Arguments>").next()?);
+        let rest = a.split_once("--dir ")?.1;
+        match rest.strip_prefix('"') {
+            // backslashes before the closing quote are doubled
+            Some(q) => {
+                let q = q.split('"').next()?;
+                let path = q.trim_end_matches('\\');
+                format!("{path}{}", "\\".repeat((q.len() - path.len()) / 2))
+            }
+            None => rest.split_whitespace().next()?.to_string(),
+        }
+    };
+    (!dir.is_empty() && !dir.contains('\u{fffd}')).then(|| PathBuf::from(dir))
+}
+
+/// The folders this computer's schedules save to. Empty when that cannot be found out.
+pub fn backup_folders() -> Vec<PathBuf> {
+    let jobs: Vec<String> = match detect_backend() {
+        Ok(Backend::Systemd) => {
+            let units = unit_dir().and_then(|d| Ok(std::fs::read_dir(d)?)).into_iter().flatten().flatten();
+            let ours = units.filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with("carryall-") && n.ends_with(".service")));
+            ours.filter_map(|e| std::fs::read_to_string(e.path()).ok()).collect()
+        }
+        Ok(Backend::Cron) => read_crontab().unwrap_or_default().lines().filter(|l| l.contains("# carryall:")).map(String::from).collect(),
+        Ok(Backend::Schtasks) => {
+            let ask = |args: &[&str]| {
+                let mut c = Command::new("schtasks");
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+                }
+                c.args(args).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()
+            };
+            let all = ask(&["/Query", "/FO", "CSV", "/NH"]);
+            let names = all.lines().filter_map(|l| l.trim_start_matches('"').split("\",\"").next()).filter(|n| n.starts_with("\\Carryall\\"));
+            names.map(|n| ask(&["/Query", "/TN", n, "/XML"])).collect()
+        }
+        Err(_) => Vec::new(),
+    };
+    jobs.iter().filter_map(|j| saves_to(j)).collect()
 }
 
 /// Starts the warning `list` may add to a schedule's line (the GUI shows what follows it on a line of its own).
@@ -801,6 +856,16 @@ mod tests {
                 assert_eq!(cron_program(&line).as_deref(), Some(exe), "cron {exe}");
             }
         }
+        for dir in ["/home/me/My Backups", "/mnt/100% $safe", "/b/"] {
+            let sp = spec(&["--keyring", "pc", "auto-backup", "--dir", dir, "--name", "pc", "/home/me/Docs"]);
+            assert_eq!(saves_to(&systemd_units(&sp).unwrap().0), Some(PathBuf::from(dir)), "systemd {dir}");
+            assert_eq!(saves_to(&cron_line(&sp).unwrap()), Some(PathBuf::from(dir)), "cron {dir}");
+        }
+        for dir in ["D:\\My Backups\\", "D:\\B", "D:\\R & D"] {
+            let x = task_xml(&spec(&["auto-backup", "--dir", dir, "--name", "pc"]), "2000-01-01").unwrap();
+            assert_eq!(saves_to(&x), Some(PathBuf::from(dir)), "task {dir}");
+        }
+        assert_eq!(saves_to("[Service]\nExecStart=/bin/true\n"), None);
         assert_eq!(systemd_program("[Service]\nExecStart=/bin/true --x\n").as_deref(), Some("/bin/true"));
         assert_eq!(systemd_program("[Service]\n"), None);
         assert_eq!(cron_program("# nothing"), None);

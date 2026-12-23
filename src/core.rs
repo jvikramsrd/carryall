@@ -161,6 +161,26 @@ pub struct BackupRecord {
     /// Built on an earlier backup: it only holds what changed, and needs the earlier ones to restore everything.
     #[serde(default)]
     pub incremental: bool,
+    /// Found in a backup folder, not made by pressing the button in the app. `files` and `bytes` are 0 when unknown.
+    #[serde(default)]
+    pub found: bool,
+}
+
+impl BackupRecord {
+    /// Made by a schedule (they put the time in the name in a way of their own).
+    pub fn automatic(&self) -> bool {
+        self.path.file_name().and_then(|n| n.to_str()).is_some_and(|n| crate::auto::stamp_of(n).is_some())
+    }
+
+    /// The folders it holds, or where it came from when an encrypted file does not tell.
+    pub fn title(&self) -> String {
+        match (self.automatic(), self.labels.is_empty()) {
+            (true, true) => "Automatic backup".into(),
+            (true, false) => format!("Automatic · {}", self.labels.join(", ")),
+            (false, true) => "Found in your backup folder".into(),
+            (false, false) => self.labels.join(", "),
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -719,6 +739,7 @@ pub fn backup(opts: &BackupOptions, job: &Job) -> Result<Report> {
         last_verified_unix: None,
         verify_ok: None,
         incremental,
+        found: false,
     };
     let mut message = if incremental {
         format!(

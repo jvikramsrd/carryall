@@ -210,6 +210,7 @@ impl App {
                         }
                         Err(e) => toast = Some((Tone::Err, e)),
                     }
+                    self.finder.refresh(); // it may save to a folder of its own
                     spawn_list(ctx, &mut self.settings_state.sched, self.settings.out_dir.clone());
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
@@ -257,6 +258,12 @@ impl App {
                     }
                 });
             });
+            ui.add_space(4.0);
+            widgets::divider(ui);
+            ui.add_space(4.0);
+            ui.label(RichText::new("Warn when the backup drive is almost full").font(theme::font_sb(14.0)).color(p.text));
+            ui.label(RichText::new("When less than this much of the drive is free, or the next backup may not fit. Automatic backups show a notice too.").size(12.5).color(p.muted));
+            dirty |= widgets::segmented(ui, &mut s.low_space, &[(0u8, "Never"), (5, "5%"), (10, "10%"), (20, "20%")]);
             ui.add_space(4.0);
             widgets::divider(ui);
             ui.add_space(4.0);
@@ -519,7 +526,7 @@ impl App {
             self.save();
         }
         if forget {
-            self.settings.history.clear();
+            self.settings.forget_all();
             self.save();
         }
         if open_dir {

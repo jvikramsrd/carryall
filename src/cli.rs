@@ -724,7 +724,7 @@ pub fn run(cli: Cli) -> Result<()> {
                 eprintln!("error: {e:#}");
                 std::process::exit(2);
             });
-            let o = crate::auto::AutoOptions { dir, name, dirs, incremental: !no_incremental, full_every, level, excludes: ex, apps: !no_apps, keep: care.keep, verify_days: care.verify_days, copy_to: care.copy_to };
+            let o = crate::auto::AutoOptions { dir, name, dirs, incremental: !no_incremental, full_every, level, excludes: ex, apps: !no_apps, keep: care.keep, verify_days: care.verify_days, copy_to: care.copy_to, low_space: crate::settings::Settings::load().low_space };
             let res = crate::auto::run(&o, pw, &r.job);
             r.finish();
             println!("{}", printable(&res?.message));

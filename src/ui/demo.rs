@@ -73,6 +73,7 @@ impl App {
             last_verified_unix: verify.map(|_| now),
             verify_ok: verify,
             incremental: false,
+            found: false,
         };
         let newest_incremental = |mut r: BackupRecord| {
             r.incremental = true;
@@ -82,6 +83,13 @@ impl App {
         let docs = ["Documents", "Pictures", "Music", "Videos", "Desktop", "Downloads"];
         self.settings.history = vec![
             newest_incremental(rec(0, 4_321, 3_650_000_000, true, Some(true), &docs[..4])),
+            BackupRecord {
+                path: home.join("Backups").join("carryall-20261221T203000Z.tar.zst.enc"),
+                archive_bytes: 112_000_000,
+                incremental: true,
+                found: true,
+                ..rec(1, 4_307, 3_640_000_000, true, None, &[])
+            },
             rec(6, 4_198, 3_540_000_000, true, Some(true), &docs[..4]),
             rec(21, 3_902, 3_210_000_000, false, None, &docs[..3]),
         ];
@@ -97,7 +105,7 @@ impl App {
             self.backup.demo_set(home.join(n), f, b);
         }
         self.backup.demo_app_settings(&home);
-        self.backup.demo_free(home.join("Backups"), 412_000_000_000);
+        self.backup.demo_free(home.join("Backups"), crate::space::Room { free: 412_000_000_000, total: 1_000_000_000_000 });
         {
             use crate::copies::CopyPlace;
             use crate::drives::{Kind as On, Place, Spot};

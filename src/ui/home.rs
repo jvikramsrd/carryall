@@ -38,7 +38,7 @@ impl App {
                 } else {
                     (Tone::Ok, Icon::ShieldCheck, "Your files are backed up".to_string())
                 };
-                let msg = format!("Last backup {}: {}, {}{}.", util::ago(r.created_unix), core::count_files(r.files), core::human(r.bytes), if r.encrypted { ", encrypted" } else { "" });
+                let msg = format!("Last {} {}: {}{}.", if r.automatic() { "automatic backup" } else { "backup" }, util::ago(r.created_unix), if r.files == 0 { core::human(r.archive_bytes) } else { format!("{}, {}", core::count_files(r.files), core::human(r.bytes)) }, if r.encrypted { ", encrypted" } else { "" });
                 widgets::hero(ui, tone, icon, &title, &msg, |ui| {
                     if widgets::button_i(ui, "Back up now", Btn::Primary, true, Some(Icon::Backup)).clicked() {
                         go = Some(Page::Backup);
@@ -49,6 +49,13 @@ impl App {
                 });
             }
         }
+
+        let low = self.backup.low_space(&self.settings);
+        match low.as_ref().and_then(|low| self.low_space_banner(ui, low, true)) {
+            Some(Page::History) => self.open_cleanup(ctx),
+            other => go = go.or(other),
+        }
+        let hist = &self.settings.history;
 
         // Would the newest backup survive a broken drive, or a fire?
         if let Some(f) = found.filter(|f| f.newest.is_some()) {
@@ -87,8 +94,7 @@ impl App {
         let checked = hist.iter().filter(|h| h.verify_ok == Some(true)).filter_map(|h| h.last_verified_unix).max();
         let healthy = hist.iter().filter(|h| h.verify_ok == Some(true)).count();
         let free = self.backup.free(&self.settings);
-        let need = latest.as_ref().map_or(0, |l| l.archive_bytes);
-        let tight = free.is_some_and(|f| f < need.saturating_mul(2));
+        let tight = low.is_some();
         ui.columns(3, |c| {
             widgets::stat_card(&mut c[0], Icon::Archive, "Backups", &hist.len().to_string(), &format!("{} in total", core::human(stored)), Tone::Accent);
             widgets::stat_card(
@@ -142,7 +148,7 @@ impl App {
                             ui.set_max_width(ui.available_width() - 190.0); // the badges
                             ui.spacing_mut().item_spacing.y = 0.0;
                             ui.label(RichText::new(util::date(h.created_unix)).font(theme::font_sb(14.0)).color(p.text));
-                            ui.label(RichText::new(format!("{} · {} · {}", h.labels.join(", "), core::count_files(h.files), core::human(h.archive_bytes))).size(12.5).color(p.muted));
+                            ui.label(RichText::new(if h.files == 0 { format!("{} · {}", h.title(), core::human(h.archive_bytes)) } else { format!("{} · {} · {}", h.title(), core::count_files(h.files), core::human(h.archive_bytes)) }).size(12.5).color(p.muted));
                         });
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             match h.verify_ok {
