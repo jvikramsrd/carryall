@@ -58,15 +58,22 @@ pub struct Settings {
     pub conflict: Conflict,
     pub sources: Vec<SavedSource>,
     pub history: Vec<BackupRecord>,
+    /// Backups that were taken off the list. They would be found again in the backup folder otherwise.
+    pub forgotten: Vec<PathBuf>,
     /// Size of everything on the screen, in percent.
     pub text_scale: u16,
     /// Places that get a copy of every backup.
     pub copies: Vec<crate::copies::CopyPlace>,
     /// What the newest backup was saved on (its drive may be unplugged now).
     pub last_spot: Option<crate::drives::Spot>,
+    /// Warn when less than this many percent of the backup drive is free. 0 = never.
+    pub low_space: u8,
     /// The first-start screen has been answered; it is never shown again.
     pub welcomed: bool,
 }
+
+/// No more than this many backups are listed, the newest ones.
+pub const MAX_HISTORY: usize = 500;
 
 impl Default for Settings {
     fn default() -> Self {
@@ -82,9 +89,11 @@ impl Default for Settings {
             conflict: Conflict::Overwrite,
             sources: Vec::new(),
             history: Vec::new(),
+            forgotten: Vec::new(),
             text_scale: 100,
             copies: Vec::new(),
             last_spot: None,
+            low_space: crate::space::DEFAULT_LIMIT,
             welcomed: false,
         }
     }
@@ -143,8 +152,28 @@ impl Settings {
 
     pub fn record_backup(&mut self, r: BackupRecord) {
         self.history.retain(|h| h.path != r.path);
+        self.forgotten.retain(|p| *p != r.path);
         self.history.insert(0, r);
-        self.history.truncate(200);
+        self.history.truncate(MAX_HISTORY);
+    }
+
+    /// Take a backup off the list. The file stays.
+    pub fn forget(&mut self, path: &std::path::Path) {
+        self.history.retain(|h| h.path != path);
+        if !self.forgotten.iter().any(|p| p == path) {
+            self.forgotten.push(path.to_path_buf());
+        }
+    }
+
+    pub fn forget_all(&mut self) {
+        for h in std::mem::take(&mut self.history) {
+            self.forget(&h.path);
+        }
+    }
+
+    /// The largest of the newest backups in the backup folder: about what a new full backup needs.
+    pub fn largest_recent(&self) -> u64 {
+        self.history.iter().filter(|h| h.path.parent() == self.out_dir.as_deref()).take(crate::auto::RECENT).map(|h| h.archive_bytes).max().unwrap_or(0)
     }
 
     pub fn record_verify(&mut self, path: &std::path::Path, ok: bool) {

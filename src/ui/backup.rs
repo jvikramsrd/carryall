@@ -2,10 +2,11 @@
 
 use super::icons::{self, Icon};
 use super::widgets::{self, Btn, Tone};
-use super::{App, Kind, theme, util};
+use super::{App, Kind, Page, theme, util};
 use crate::apps;
 use crate::core::{self, BackupOptions, Source};
 use crate::settings::{Compression, SavedSource, Settings};
+use crate::space::Room;
 use eframe::egui::{self, Align, Context, Layout, RichText, Ui};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -40,8 +41,8 @@ pub struct State {
     open_more: bool,
     /// Free space on the drive of the backup folder, looked up now and then on another thread (a network drive may
     /// take its time to answer).
-    free: Option<(PathBuf, Option<u64>)>,
-    free_rx: Option<Receiver<(PathBuf, Option<u64>)>>,
+    free: Option<(PathBuf, Option<Room>)>,
+    free_rx: Option<Receiver<(PathBuf, Option<Room>)>>,
     free_at: Option<std::time::Instant>,
     /// Screenshots show a made-up number.
     free_fixed: bool,
@@ -77,15 +78,24 @@ impl State {
         }
     }
 
-    pub fn demo_free(&mut self, dir: PathBuf, bytes: u64) {
-        self.free = Some((dir, Some(bytes)));
+    pub fn demo_free(&mut self, dir: PathBuf, room: Room) {
+        self.free = Some((dir, Some(room)));
         self.free_rx = None;
         self.free_fixed = true;
     }
 
     /// Bytes free where the next backup goes, when known.
     pub fn free(&self, s: &Settings) -> Option<u64> {
+        self.room(s).map(|r| r.free)
+    }
+
+    fn room(&self, s: &Settings) -> Option<Room> {
         self.free.as_ref().filter(|f| Some(&f.0) == s.out_dir.as_ref()).and_then(|f| f.1)
+    }
+
+    /// What to say when the drive of the backup folder is almost full.
+    pub fn low_space(&self, s: &Settings) -> Option<String> {
+        self.room(s)?.low(s.low_space, s.largest_recent())
     }
 
     fn poll_free(&mut self, ctx: &Context, s: &Settings) -> bool {
@@ -102,7 +112,7 @@ impl State {
             self.free_rx = Some(rx);
             let c = ctx.clone();
             std::thread::spawn(move || {
-                let free = crate::space::free(&dir);
+                let free = crate::space::room(&dir);
                 let _ = tx.send((dir, free));
                 c.request_repaint();
             });
@@ -292,6 +302,12 @@ impl App {
                     }
                 });
             });
+            if let Some(low) = self.backup.low_space(&self.settings) {
+                ui.add_space(4.0);
+                if self.low_space_banner(ui, &low, false).is_some() {
+                    self.open_cleanup(ctx);
+                }
+            }
             if let Some(d) = pick {
                 self.settings.out_dir = Some(d);
                 let _ = self.settings.save();
@@ -444,6 +460,28 @@ impl App {
         }
     }
 
+    /// The backup drive is almost full: what that means and the ways out. Returns the page of the button that was pressed.
+    pub(super) fn low_space_banner(&mut self, ui: &mut Ui, low: &str, elsewhere: bool) -> Option<Page> {
+        let mut text = format!("{low} Save your next backups to an external drive or an online folder, or remove old ones.");
+        // a schedule keeps the folder it was given
+        if self.settings.history.iter().take(crate::auto::RECENT).any(|h| h.automatic() && h.path.parent() == self.settings.out_dir.as_deref()) {
+            text.push_str(" Automatic backups keep using this drive until you set them up again in Settings.");
+        }
+        let mut go = None;
+        widgets::banner(ui, Tone::Warn, Icon::Disk, "Your backup drive is almost full", &text, |ui| {
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                if elsewhere && widgets::button_i(ui, "Choose another place", Btn::Primary, true, Some(Icon::Disk)).clicked() {
+                    go = Some(Page::Backup);
+                }
+                if widgets::button_i(ui, "Remove old backups", Btn::Secondary, true, Some(Icon::Trash)).clicked() {
+                    go = Some(Page::History);
+                }
+            });
+        });
+        go
+    }
+
     /// The summary and the button, pinned under the page so they are always in reach.
     pub(super) fn backup_bar(&mut self, ui: &mut Ui, ctx: &Context) {
         let p = theme::pal(ui);
@@ -509,7 +547,7 @@ impl App {
         let (level, excludes, want_apps) = (self.settings.compression.level(), self.settings.excludes.clone(), self.settings.include_apps);
         // The newest earlier backup in this folder made the same way (its password is the one just typed).
         let incremental = self.settings.incremental;
-        let candidate = self.settings.history.iter().find(|h| h.encrypted == enc && h.path.parent() == Some(dir.as_path()) && h.path.is_file()).map(|h| h.path.clone());
+        let candidate = self.settings.history.iter().find(|h| !h.found && h.encrypted == enc && h.path.parent() == Some(dir.as_path()) && h.path.is_file()).map(|h| h.path.clone());
         self.backup.pw.clear();
         self.backup.pw2.clear();
         self.spawn(ctx, Kind::Backup, "Backing up your files", None, move |job| {

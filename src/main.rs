@@ -13,6 +13,7 @@ mod core;
 mod crypto;
 mod device;
 mod drives;
+mod found;
 mod keyring;
 mod notify;
 mod plan;

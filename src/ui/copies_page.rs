@@ -42,7 +42,7 @@ pub struct State {
 
 fn newest(s: &Settings) -> Option<(PathBuf, u64)> {
     let made = s.history.first().map(|h| (h.path.clone(), h.created_unix));
-    // automatic backups are not in the app's own list
+    // one that was made a moment ago may not be in the app's list yet
     let in_folder = s.out_dir.as_ref().and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten().filter(|e| {
         let n = e.file_name().to_string_lossy().into_owned();
         !n.starts_with('.') && (n.ends_with(".tar.zst") || n.ends_with(".tar.zst.enc"))

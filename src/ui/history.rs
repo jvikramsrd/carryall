@@ -5,9 +5,61 @@ use super::widgets::{self, Btn, Tone};
 use super::{App, Page, theme, util};
 use crate::core;
 use crate::cleanup;
+use crate::found;
+use crate::settings::Settings;
 use eframe::egui::{self, Align, Context, Layout, RichText, Ui};
+use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::time::{Duration, Instant};
+
+/// Looks for backups that were not made in this window.
+#[derive(Default)]
+pub struct Finder {
+    rx: Option<Receiver<(found::Look, Vec<PathBuf>)>>,
+    at: Option<Instant>,
+    /// Where the schedules save; asked once, and again after one was added.
+    scheduled: Option<Vec<PathBuf>>,
+    not_backups: HashSet<PathBuf>,
+    done: bool,
+}
+
+impl Finder {
+    /// Look again now.
+    pub fn refresh(&mut self) {
+        (self.rx, self.at, self.scheduled) = (None, None, None);
+    }
+
+    /// True when the history changed.
+    pub fn poll(&mut self, ctx: &Context, s: &mut Settings) -> bool {
+        const EVERY: Duration = Duration::from_secs(20);
+        let mut changed = false;
+        match self.rx.as_ref().map(|rx| rx.try_recv()) {
+            Some(Ok((l, scheduled))) => {
+                changed = found::merge(s, &l);
+                (self.not_backups, self.done, self.rx) = (l.not_backups, true, None);
+                self.scheduled.get_or_insert(scheduled);
+            }
+            Some(Err(TryRecvError::Disconnected)) => (self.rx, self.done) = (None, true),
+            _ => {}
+        }
+        if self.rx.is_none() && self.at.is_none_or(|t| t.elapsed() >= EVERY) {
+            self.at = Some(Instant::now());
+            let (tx, rx) = channel();
+            self.rx = Some(rx);
+            let (s, c, scheduled, not) = (s.clone(), ctx.clone(), self.scheduled.clone(), self.not_backups.clone());
+            std::thread::spawn(move || {
+                let scheduled = scheduled.unwrap_or_else(crate::schedule::backup_folders);
+                let known = s.history.iter().map(|h| h.path.clone()).collect();
+                let _ = tx.send((found::look(&found::folders(&s, &scheduled), &known, not), scheduled));
+                c.request_repaint();
+            });
+        }
+        // an automatic backup that finishes while the window is open shows up by itself
+        ctx.request_repaint_after(EVERY);
+        changed
+    }
+}
 
 /// The "Remove old backups" card.
 #[derive(Default)]
@@ -135,13 +187,27 @@ impl App {
         }
     }
 
+    /// Go to History with "Remove old backups" open.
+    pub(super) fn open_cleanup(&mut self, ctx: &Context) {
+        let dir = self.settings.out_dir.clone();
+        self.history.look(dir.as_ref());
+        self.go(ctx, Page::History);
+    }
+
     pub(super) fn history_ui(&mut self, ui: &mut Ui, ctx: &Context) {
         let p = theme::pal(ui);
-        widgets::page_header(ui, "History", "Backups made with this app. \"Remove from list\" never deletes the file.");
+        widgets::page_header(ui, "History", "All backups in your backup folders, automatic ones too. \"Remove from list\" never deletes the file.");
         self.cleanup_card(ui, ctx);
         if self.settings.history.is_empty() {
             widgets::card(ui, |ui| {
-                widgets::empty_state(ui, Icon::Clock, "No backups yet", "Backups you create will show up here.");
+                if !self.finder.done && self.settings.welcomed && self.demo.is_none() && self.selftest.is_none() {
+                    ui.horizontal(|ui| {
+                        widgets::spinner(ui);
+                        ui.label(RichText::new("Looking in your backup folders…").color(p.muted));
+                    });
+                    return;
+                }
+                widgets::empty_state(ui, Icon::Clock, "No backups yet", "Backups you make, and automatic ones, will show up here.");
                 ui.vertical_centered(|ui| {
                     if widgets::button_i(ui, "Create a backup", Btn::Primary, true, Some(Icon::Backup)).clicked() {
                         self.pending_go = Some(Page::Backup);
@@ -165,7 +231,7 @@ impl App {
                         ui.set_max_width(ui.available_width() - 285.0); // the badges
                         ui.spacing_mut().item_spacing.y = 1.0;
                         ui.label(RichText::new(util::date(h.created_unix)).font(theme::font_h(16.0)).color(p.text));
-                        ui.label(RichText::new(format!("{} · {}", util::ago(h.created_unix), h.labels.join(", "))).size(12.5).color(p.muted));
+                        ui.label(RichText::new(format!("{} · {}", util::ago(h.created_unix), h.title())).size(12.5).color(p.muted));
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if !exists {
@@ -185,7 +251,8 @@ impl App {
                         }
                     });
                 });
-                ui.label(RichText::new(format!("{} · {} stored ({} original)", core::count_files(h.files), core::human(h.archive_bytes), core::human(h.bytes))).color(p.text));
+                let stored = core::human(h.archive_bytes);
+                ui.label(RichText::new(if h.files == 0 { format!("{stored} stored") } else { format!("{} · {stored} stored ({} original)", core::count_files(h.files), core::human(h.bytes)) }).color(p.text));
                 ui.label(RichText::new(widgets::fit_path(ui, &util::short_path(&h.path), 0.0)).size(12.0).color(p.faint));
                 ui.add_space(2.0);
                 ui.horizontal_wrapped(|ui| {
@@ -217,10 +284,17 @@ impl App {
             }
             Some(Act::Reveal(i)) => util::reveal(&self.settings.history[i].path),
             Some(Act::Forget(i)) => {
-                self.settings.history.remove(i);
+                let path = self.settings.history[i].path.clone();
+                self.settings.forget(&path);
                 self.save();
             }
             None => {}
+        }
+        let hidden = self.settings.forgotten.len();
+        if hidden > 0 && widgets::button_i(ui, &format!("Show {hidden} backup{} removed from the list", if hidden == 1 { "" } else { "s" }), Btn::Ghost, true, Some(Icon::Clock)).clicked() {
+            self.settings.forgotten.clear();
+            self.save();
+            self.finder.refresh();
         }
         if let Some(pg) = self.pending_go.take() {
             self.go(ctx, pg);

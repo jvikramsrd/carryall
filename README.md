@@ -103,8 +103,8 @@ cargo build --release --no-default-features --target x86_64-unknown-linux-musl
 support, for example AlmaLinux 9, which has glibc 2.34):
 
 ```sh
-packaging/deb/build-deb.sh target/release/carryall dist 0.1.6     # needs dpkg-deb
-packaging/rpm/build-rpm.sh target/release/carryall dist 0.1.6     # needs rpmbuild
+packaging/deb/build-deb.sh target/release/carryall dist 0.1.7     # needs dpkg-deb
+packaging/rpm/build-rpm.sh target/release/carryall dist 0.1.7     # needs rpmbuild
 ```
 
 ## Moving to another system, step by step
@@ -171,6 +171,9 @@ carryall schedule list
 carryall schedule remove docs
 ```
 
+*History* and *Home* in the app list these backups with your others. No password is needed for that: an encrypted
+backup does not tell which folders it holds, so the number of files, the size and the last check come from the log.
+
 Or use **Settings → Automatic backups** in the app. Each run is `carryall auto-backup`, which makes an incremental
 backup on top of the newest earlier one (a full one when there is none, and a new full one every 7 backups; change it
 with `--full-every N`, or `--no-incremental` for a full backup every time), names it
@@ -195,6 +198,10 @@ What to know:
   is a failure, never an "empty" backup, and a backup folder whose parent is missing is not created. `schedule list`
   warns when the program a schedule starts has been moved or deleted. A run killed by a power cut cannot block the next
   one (the lock is held by the operating system, not a file with a timeout). Set `CARRYALL_NO_NOTIFY=1` for no notices.
+- **A drive that fills up is reported before it is full.** When less than 10% of the backup drive is free, or the
+  next full backup may not fit, *Home* and *Back up* say so and offer the ways out: save to an external drive or an
+  online folder, or remove old backups. After an automatic backup the same goes into the log (`LOWSPACE`) and a desktop
+  notice, at most once in three days. Choose 5%, 10%, 20% or never under **Settings → Backup defaults**.
 - The computer has to be on at the scheduled time (except for the systemd catch-up above).
 - **Windows tasks made by v0.1.1 or earlier do not run on battery power and never catch up a missed run.** They were
   registered with Windows' defaults (*don't start on battery*, *stop on battery*, *don't run a missed start*), which on a
@@ -383,7 +390,7 @@ with the id of a built-in app replaces it; an entry that fails the checks is ski
 | Safe copies | The 3-2-1 rule for your newest backup, the drives and online folders found here, and the places that get a copy of every backup |
 | Apps | See the apps from this computer, a backup or a saved list, and save or copy the list. An optional section plans and scripts installing them elsewhere |
 | Check a backup | Check an archive end to end without extracting it |
-| History | Your backups, with Restore, Check, Show in folder and Remove from list, and *Remove old backups* |
+| History | Every backup in your backup folders, automatic ones too, with Restore, Check, Show in folder and Remove from list, and *Remove old backups* |
 | Settings | Theme, text size, backup defaults, automatic backups, skipped files, the default restore behaviour, and your stored data (history) |
 
 Shortcuts: `Ctrl+1`…`Ctrl+8` switch pages, `F1` shows all shortcuts, `Esc` closes dialogs. Drop a folder on the

@@ -1,4 +1,4 @@
-//! A desktop notification when an automatic backup fails. Nobody reads a log file, and some failures (the backup drive
+//! A desktop notification when an automatic backup fails, or its drive is almost full. Nobody reads a log file, and some failures (the backup drive
 //! is not connected) cannot be logged at all.
 //!
 //! Best effort and never an error: Windows uses a toast through the PowerShell that ships with Windows, Linux uses
@@ -7,7 +7,7 @@
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-pub fn failure(title: &str, body: &str) {
+pub fn show(title: &str, body: &str) {
     if cfg!(test) || std::env::var_os("CARRYALL_NO_NOTIFY").is_some() {
         return;
     }

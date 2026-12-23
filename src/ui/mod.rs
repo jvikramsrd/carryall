@@ -141,6 +141,7 @@ pub struct App {
     apps: apps_page::State,
     settings_state: settings_page::State,
     history: history::State,
+    finder: history::Finder,
     pending_go: Option<Page>,
     shortcuts_open: bool,
     licenses_open: bool,
@@ -190,6 +191,7 @@ impl App {
             result: None,
             settings_state: settings_page::State::default(),
             history: history::State::default(),
+            finder: history::Finder::default(),
             pending_go: None,
             shortcuts_open: false,
             licenses_open: false,
@@ -891,6 +893,11 @@ impl eframe::App for App {
         self.poll(&ctx);
         let (a, b, c, d) = (self.apps.poll(&ctx), self.backup.poll(&ctx, &self.settings), self.restore.poll(ctx.clone()), self.verify.poll());
         let e = matches!(self.page, Page::Home | Page::Backup | Page::Copies) && self.selftest.is_none() && self.copies.poll(&ctx, &self.settings);
+        // not before the first-start question is answered, or finding something would take the screen away
+        if (self.settings.welcomed || !self.settings.history.is_empty()) && matches!(self.page, Page::Home | Page::History) && self.demo.is_none() && self.selftest.is_none() && self.finder.poll(&ctx, &mut self.settings) {
+            let _ = self.settings.save();
+            ctx.request_repaint();
+        }
         if a || b || c || d || e {
             ctx.request_repaint();
         }

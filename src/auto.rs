@@ -18,6 +18,11 @@ const LOCK_FILE: &str = ".carryall-auto.lock";
 const LOG_FILE: &str = "carryall-auto.log";
 /// A failure that keeps repeating (an hourly backup to a drive that is unplugged) is shown once per this long.
 const NOTIFY_EVERY: u64 = 12 * 3600;
+/// A drive that is nearly full is a reminder, not a failure: once in three days is enough.
+const REMIND_EVERY: u64 = 3 * 86_400;
+/// How many of the newest backups are looked at to guess how large the next full one will be. A full backup is made
+/// after seven by default, so there is one among them.
+pub const RECENT: usize = 8;
 
 pub struct AutoOptions {
     pub dir: PathBuf,
@@ -37,6 +42,8 @@ pub struct AutoOptions {
     pub verify_days: u32,
     /// Also copy the backup to these folders and rclone destinations.
     pub copy_to: Vec<String>,
+    /// Warn when less than this many percent of the backup drive is free. 0 = never.
+    pub low_space: u8,
 }
 
 pub fn valid_name(n: &str) -> bool {
@@ -183,8 +190,12 @@ fn notified_marker(base: &Path, dir: &Path) -> PathBuf {
 
 /// True when the person has not been told about a failure of backups into `dir` lately, and notes that they now are.
 fn should_notify(base: &Path, dir: &Path) -> bool {
-    let marker = notified_marker(base, dir);
-    let recent = fs::metadata(&marker).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age.as_secs() < NOTIFY_EVERY);
+    first_in(base, notified_marker(base, dir), NOTIFY_EVERY)
+}
+
+/// True when `marker` was not touched for `secs`, and touches it.
+fn first_in(base: &Path, marker: PathBuf, secs: u64) -> bool {
+    let recent = fs::metadata(&marker).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age.as_secs() < secs);
     if recent {
         return false;
     }
@@ -210,7 +221,7 @@ pub fn record_failure(dir: &Path, e: &anyhow::Error) {
 
 fn notice(dir: &Path, title: &str, e: &anyhow::Error) {
     if !cfg!(test) && std::env::var_os("CARRYALL_NO_NOTIFY").is_none() && should_notify(&notice_base(), dir) {
-        crate::notify::failure(title, &format!("{e:#}"));
+        crate::notify::show(title, &format!("{e:#}"));
     }
 }
 
@@ -226,8 +237,48 @@ pub fn run(o: &AutoOptions, password: Option<String>, job: &Job) -> Result<Repor
     let result = run_inner(o, password.clone(), job, &mut lock);
     record(o, &result);
     let mut report = result?;
-    afterwards(o, password.as_deref(), &mut report, job)?;
+    let after = afterwards(o, password.as_deref(), &mut report, job);
+    // last, because the clean-up may just have made room
+    if let Some(text) = warn_space(o, crate::space::room(&o.dir)) {
+        report.message.push_str(&format!(" {text}"));
+    }
+    after?;
     Ok(report)
+}
+
+/// The largest of the newest backups called `name` in `dir`.
+fn largest_recent(dir: &Path, name: &str) -> u64 {
+    let prefix = format!("{name}-");
+    let mut v: Vec<(u64, u64)> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let file = e.file_name().to_string_lossy().into_owned();
+            let at = stamp_of(&file).filter(|_| file.strip_prefix(&prefix).is_some_and(|r| !r.contains('-')))?;
+            Some((at, e.metadata().ok()?.len()))
+        })
+        .collect();
+    v.sort_unstable_by(|a, b| b.cmp(a));
+    v.iter().take(RECENT).map(|x| x.1).max().unwrap_or(0)
+}
+
+/// Say so while there is still room, instead of failing on the day the drive is full.
+fn warn_space(o: &AutoOptions, room: Option<crate::space::Room>) -> Option<String> {
+    let marker = notified_marker(&notice_base(), &o.dir).with_extension("space");
+    let Some(low) = room?.low(o.low_space, largest_recent(&o.dir, &o.name)) else {
+        // there is room again, so the next time is news
+        if !cfg!(test) {
+            let _ = fs::remove_file(marker);
+        }
+        return None;
+    };
+    let text = format!("The backup drive is almost full. {low} Save backups to an external drive or an online folder, or remove old ones.");
+    append_log(&o.dir, &format!("LOWSPACE {text}"));
+    if !cfg!(test) && std::env::var_os("CARRYALL_NO_NOTIFY").is_none() && first_in(&notice_base(), marker, REMIND_EVERY) {
+        crate::notify::show("Carryall: your backup drive is almost full", &format!("{low} The backup was made. Open Carryall to save the next ones to an external drive or an online folder, or to remove old ones."));
+    }
+    Some(text)
 }
 
 /// What is asked for on top of the backup itself: a copy elsewhere, a check, and only then making room. Each one that
@@ -389,6 +440,57 @@ pub fn parse_stamp(s: &str) -> Option<u64> {
     u64::try_from(days * 86_400 + hh * 3600 + mm * 60 + ss).ok()
 }
 
+/// The time in the name of an automatic backup: `<name>-20261220T174200Z.tar.zst[.enc]`. `None` for any other file.
+pub fn stamp_of(file: &str) -> Option<u64> {
+    let stem = file.strip_suffix(".enc").unwrap_or(file).strip_suffix(".tar.zst")?;
+    let (name, stamp) = stem.rsplit_once('-')?;
+    valid_name(name).then(|| parse_stamp(stamp))?
+}
+
+/// What the log says about one backup.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Logged {
+    pub file: String,
+    /// 0 when the line could not be read. The size is as rounded as it is in the log.
+    pub files: u64,
+    pub bytes: u64,
+    pub incremental: bool,
+    /// When it was checked, and whether it was fine.
+    pub checked: Option<(u64, bool)>,
+}
+
+/// The backups in the log of `dir`, oldest first.
+pub fn logged(dir: &Path) -> Vec<Logged> {
+    let mut v: Vec<Logged> = Vec::new();
+    for (at, word, text) in log_lines(dir) {
+        match word.as_str() {
+            "OK" => {
+                let Some((file, said)) = text.split_once(" — ") else { continue };
+                let covered = said.strip_prefix("Covered: ");
+                let (files, bytes) = amount(covered.unwrap_or(said)).unwrap_or_default();
+                v.push(Logged { file: file.to_string(), files, bytes, incremental: covered.is_some(), checked: None });
+            }
+            // a check is always of the backup made just before it
+            "VERIFIED" | "DAMAGED" => {
+                if let Some(l) = v.last_mut() {
+                    l.checked = Some((at, word == "VERIFIED"));
+                }
+            }
+            _ => {}
+        }
+    }
+    v
+}
+
+/// Reads `1,284 files (1.2 GB)…`, as written by `core::count_files` and `core::human`.
+fn amount(s: &str) -> Option<(u64, u64)> {
+    let (n, rest) = s.split_once(" file")?;
+    let (size, unit) = rest.split_once('(')?.1.split_once(')')?.0.split_once(' ')?;
+    let power = ["B", "KB", "MB", "GB", "TB", "PB"].iter().position(|u| *u == unit)?;
+    let bytes = size.parse::<f64>().ok().filter(|b| b.is_finite() && *b >= 0.0)? * 1024f64.powi(power as i32);
+    Some((n.replace(',', "").parse().ok()?, bytes.round() as u64))
+}
+
 /// The newest line of `carryall-auto.log` in `dir`, if there is one. Skipped runs (another run was busy) do not count.
 pub fn last_run(dir: &Path) -> Option<LastRun> {
     log_lines(dir).into_iter().rev().find_map(|(at, word, text)| match word.as_str() {
@@ -456,6 +558,33 @@ mod tests {
     }
 
     #[test]
+    fn a_drive_that_fills_up_is_reported_and_is_no_failure() {
+        use crate::space::Room;
+        const MB: u64 = 1 << 20;
+        let d = tmp("low");
+        let mut o = AutoOptions { dir: d.clone(), name: "pc".into(), dirs: vec![], incremental: true, full_every: 7, level: 1, excludes: vec![], apps: false, keep: 0, verify_days: 0, copy_to: vec![], low_space: 10 };
+        fs::write(d.join("pc-20261220T100000Z.tar.zst"), vec![0u8; 3000]).unwrap();
+        fs::write(d.join("pc-20261221T100000Z.tar.zst"), vec![0u8; 10]).unwrap();
+        fs::write(d.join("pc-old-20261221T100000Z.tar.zst"), vec![0u8; 9000]).unwrap(); // another schedule
+        assert_eq!(largest_recent(&d, "pc"), 3000);
+        append_log(&d, "OK pc-20261221T100000Z.tar.zst — 3 files (1 KB) saved as a 1 KB archive.");
+        assert_eq!(warn_space(&o, Some(Room { free: 50 * MB, total: 100 * MB })), None);
+        assert_eq!(warn_space(&o, None), None);
+        let said = warn_space(&o, Some(Room { free: 5 * MB, total: 100 * MB })).unwrap();
+        assert!(said.contains("5.0 MB of 100.0 MB is free (5%)") && said.contains("external drive or an online folder"), "{said}");
+        assert!(log_lines(&d).iter().any(|l| l.1 == "LOWSPACE"));
+        assert!(last_run(&d).unwrap().ok, "the newest run still counts as a good one");
+        assert_eq!(logged(&d).len(), 1);
+        o.low_space = 0;
+        assert_eq!(warn_space(&o, Some(Room { free: 0, total: 100 * MB })), None);
+        // reminded once, and again when the marker is old or gone
+        let marker = notified_marker(&d, &d).with_extension("space");
+        assert!(first_in(&d, marker.clone(), REMIND_EVERY) && !first_in(&d, marker.clone(), REMIND_EVERY));
+        assert!(first_in(&d, marker, 0) && should_notify(&d, &d), "a failure is still shown");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn names_and_stamps() {
         assert!(valid_name("laptop-docs_2") && valid_name("a.b"));
         for bad in ["", ".hidden", "a b", "a/b", "a\\b", "..", "x;y", &"x".repeat(61)] {
@@ -474,7 +603,7 @@ mod tests {
         fs::create_dir_all(&src).unwrap();
         fs::write(src.join("a.txt"), b"one").unwrap();
         let dir = root.join("backups");
-        let opts = |full_every| AutoOptions { dir: dir.clone(), name: "pc".into(), dirs: vec![src.clone()], incremental: true, full_every, level: 1, excludes: vec![], apps: false, keep: 0, verify_days: 0, copy_to: vec![] };
+        let opts = |full_every| AutoOptions { dir: dir.clone(), name: "pc".into(), dirs: vec![src.clone()], incremental: true, full_every, level: 1, excludes: vec![], apps: false, keep: 0, verify_days: 0, copy_to: vec![], low_space: 0 };
         // Archive names have one-second resolution, so each finished backup is renamed to an earlier, distinct
         // time stamp (a later backup records its earlier ones by the file name they have at that moment).
         let (base, why) = choose_base(&opts(2), None);
@@ -547,7 +676,7 @@ mod tests {
     }
 
     fn opts(dir: &Path, dirs: Vec<PathBuf>) -> AutoOptions {
-        AutoOptions { dir: dir.to_path_buf(), name: "pc".into(), dirs, incremental: true, full_every: 7, level: 1, excludes: vec![], apps: false, keep: 0, verify_days: 0, copy_to: vec![] }
+        AutoOptions { dir: dir.to_path_buf(), name: "pc".into(), dirs, incremental: true, full_every: 7, level: 1, excludes: vec![], apps: false, keep: 0, verify_days: 0, copy_to: vec![], low_space: 0 }
     }
 
     fn log_of(dir: &Path) -> String {
