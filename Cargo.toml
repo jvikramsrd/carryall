@@ -1,6 +1,6 @@
 [package]
 name = "carryall"
-version = "0.1.6"
+version = "0.1.7"
 edition = "2024"
 description = "Carry your files and your app list between Windows and Linux: backup, restore, optional encryption, and optional help reinstalling apps"
 license = "GPL-3.0-or-later"
