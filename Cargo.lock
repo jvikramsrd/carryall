@@ -661,7 +661,7 @@ dependencies = [
 
 [[package]]
 name = "carryall"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "aead-stream",
  "anyhow",
