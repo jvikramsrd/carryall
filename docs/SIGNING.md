@@ -29,7 +29,7 @@ gpg --armor --export "Carryall releases"                 # the public key
 
 Put the first one and its passphrase into the environment as the secrets `GPG_PRIVATE_KEY` and `GPG_PASSPHRASE`. Keep an
 offline copy of the key and of the revocation file GPG made. The release then holds signed `.rpm` files, a `.sig` next to
-the `.deb` and the Arch package, `SHA256SUMS.asc`, and the public key as `carryall-signing-key.asc`. Publish the key's
+the `.deb`, the Arch package and the Flatpak, `SHA256SUMS.asc`, and the public key as `carryall-signing-key.asc`. Publish the key's
 fingerprint in the README too: a key that is only next to the files it signs proves nothing by itself.
 
 People check it with:

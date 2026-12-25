@@ -72,6 +72,7 @@ fn to_folder(archive: &Path, password: Option<&str>, dir: &Path, job: &Job) -> R
     if !dir.is_dir() {
         return Err(anyhow::Error::new(Away(dir.display().to_string())));
     }
+    crate::host::check_reachable(dir)?;
     let files = needed(archive, password)?;
     if archive.parent().and_then(|p| fs::canonicalize(p).ok()) == fs::canonicalize(dir).ok() {
         bail!("{} is the folder the backup is already in. Choose another place for the copy.", dir.display());

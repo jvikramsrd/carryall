@@ -217,8 +217,27 @@ mod os {
             .collect()
     }
 
+    /// Inside a Flatpak the sandbox has mounts of its own, which look like drives, so there the computer is asked. The
+    /// answer is kept for a moment: a page can ask for every backup in a list.
+    fn mountinfo() -> String {
+        static LAST: std::sync::Mutex<Option<(std::time::Instant, String)>> = std::sync::Mutex::new(None);
+        let own = || fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+        if !crate::host::flatpak() {
+            return own();
+        }
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        match &*last {
+            Some((at, text)) if at.elapsed() < std::time::Duration::from_secs(2) => text.clone(),
+            _ => {
+                let text = crate::host::read("/proc/self/mountinfo").unwrap_or_else(own);
+                *last = Some((std::time::Instant::now(), text.clone()));
+                text
+            }
+        }
+    }
+
     fn mounts() -> Vec<Mount> {
-        parse(&fs::read_to_string("/proc/self/mountinfo").unwrap_or_default())
+        parse(&mountinfo())
     }
 
     /// The mount a path is on: the longest match, and of equal ones the last, which hides the others.
@@ -236,6 +255,15 @@ mod os {
         let mut v: Vec<String> = Vec::new();
         for s in m.source.split(':').filter(|s| s.starts_with("/dev/")) {
             v.extend(fs::canonicalize(s).ok().and_then(|p| name(&p)).or_else(|| name(Path::new(s))));
+        }
+        // /dev/mapper/luks-1234 is a link to dm-0, but a Flatpak does not see /dev/mapper
+        for n in &mut v {
+            if !sys.join("class/block").join(&*n).exists() {
+                let mapped = fs::read_dir(sys.join("class/block")).into_iter().flatten().flatten().find(|e| line(e.path().join("dm/name")).as_ref() == Some(&*n));
+                if let Some(e) = mapped {
+                    *n = e.file_name().to_string_lossy().into_owned();
+                }
+            }
         }
         v.retain(|n| sys.join("class/block").join(n).exists());
         if v.is_empty() && !m.dev.starts_with("0:") {

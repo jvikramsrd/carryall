@@ -35,7 +35,7 @@ fn join(dest: &str, file: &str) -> String {
 }
 
 fn rclone(args: &[&str]) -> Command {
-    let mut c = Command::new("rclone");
+    let mut c = crate::host::command("rclone");
     c.args(["--ask-password=false", "--retries", "3"]).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(windows)]
     {
@@ -70,6 +70,9 @@ fn run(args: &[&str], job: &Job) -> Result<(Option<i32>, String, String)> {
         }
         std::thread::sleep(Duration::from_millis(100));
     };
+    if crate::host::missing(status.code()) {
+        bail!("This needs rclone (https://rclone.org), which is not installed on this computer");
+    }
     Ok((status.code(), out.join().unwrap_or_default(), err.join().unwrap_or_default()))
 }
 
@@ -107,6 +110,9 @@ pub struct Account {
 /// The accounts rclone knows. An error means rclone is not installed, or its settings are locked.
 pub fn accounts() -> Result<Vec<Account>> {
     let out = rclone(&["listremotes", "--long"]).output().context("rclone is not installed")?;
+    if crate::host::missing(out.status.code()) {
+        bail!("rclone is not installed");
+    }
     if !out.status.success() {
         bail!("rclone could not list its accounts: {}", last_line(&String::from_utf8_lossy(&out.stderr)));
     }

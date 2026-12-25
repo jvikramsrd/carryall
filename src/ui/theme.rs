@@ -143,7 +143,11 @@ fn load_fonts(ctx: &egui::Context) {
         ["Regular", "Bold", "Bold"].map(|f| format!("/usr/share/fonts/cantarell/Cantarell-{f}.otf")),
         ["Sans", "Sans-Bold", "Sans-Bold"].map(|f| format!("/usr/share/fonts/truetype/dejavu/DejaVu{f}.ttf")),
         ["Sans", "Sans-Bold", "Sans-Bold"].map(|f| format!("/usr/share/fonts/TTF/DejaVu{f}.ttf")),
+        ["Sans", "Sans-Bold", "Sans-Bold"].map(|f| format!("/usr/share/fonts/dejavu/DejaVu{f}.ttf")),
     ];
+    // a Flatpak sees the computer's own fonts here
+    let host = families.iter().map(|f| f.clone().map(|p| p.replace("/usr/share/fonts/", "/run/host/fonts/")));
+    let families: Vec<[String; 3]> = if crate::host::flatpak() { host.chain(families.clone()).collect() } else { families };
     let mut fonts = FontDefinitions::default();
     let defaults = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
     let mut loaded = Vec::new();

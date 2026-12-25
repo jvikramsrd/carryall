@@ -52,7 +52,7 @@ fn send(title: &str, body: &str) {
 
 #[cfg(all(unix, not(target_os = "macos")))]
 fn send(title: &str, body: &str) {
-    let mut c = Command::new("notify-send");
+    let mut c = crate::host::command("notify-send");
     c.args(["--app-name=Carryall", "--urgency=critical", "--", title, body]);
     session_bus(&mut c);
     run_limited(c, 8);

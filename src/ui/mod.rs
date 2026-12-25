@@ -154,7 +154,7 @@ pub fn run() -> eframe::Result {
     // `class:` rules, for instance) to recognise the window. Without it the toolkit would use the title.
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Carryall")
-        .with_app_id("carryall")
+        .with_app_id(if crate::host::flatpak() { crate::host::APP_ID } else { "carryall" })
         .with_inner_size([1100.0, 740.0])
         .with_min_inner_size([600.0, 480.0])
         .with_drag_and_drop(true);

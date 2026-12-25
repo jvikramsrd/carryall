@@ -841,7 +841,8 @@ fn apps_cmd(cmd: AppsCmd) -> Result<()> {
             let inv = apps::scan();
             let cat = catalog::get();
             if let Some(o) = &output {
-                std::fs::write(o, serde_json::to_vec_pretty(&inv)?)?;
+                crate::host::check_reachable(o)?;
+                    std::fs::write(o, serde_json::to_vec_pretty(&inv)?)?;
                 println!("Saved {} packages to {}", inv.apps.len(), o.display());
             }
             let mut shown = 0;
@@ -879,6 +880,7 @@ fn apps_cmd(cmd: AppsCmd) -> Result<()> {
             };
             match output {
                 Some(o) => {
+                    crate::host::check_reachable(&o)?;
                     std::fs::write(&o, text)?;
                     eprintln!("Wrote {}", o.display());
                 }
@@ -901,6 +903,7 @@ fn apps_cmd(cmd: AppsCmd) -> Result<()> {
             let s = plan::script(&items, &target, &plan::ScriptOpts { dry_run, refresh: !no_refresh, checked_unix });
             match output {
                 Some(o) => {
+                    crate::host::check_reachable(&o)?;
                     std::fs::write(&o, s)?;
                     eprintln!("Wrote {}", o.display());
                 }

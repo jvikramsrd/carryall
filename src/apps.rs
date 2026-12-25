@@ -4,7 +4,7 @@
 //! manager records that (apt-mark, dnf userinstalled, pacman -Qe, apk world…),
 //! so the list is apps, not thousands of dependencies.
 
-use crate::shell;
+use crate::{host, shell};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs;
@@ -114,9 +114,9 @@ pub fn distro() -> Distro {
     if this_os() == Os::Windows {
         return Distro { id: "windows".into(), id_like: vec![], name: "Windows".into() };
     }
-    let mut d = fs::read_to_string("/etc/os-release").or_else(|_| fs::read_to_string("/usr/lib/os-release")).map(|t| parse_os_release(&t)).unwrap_or_default();
+    let mut d = host::read("/etc/os-release").or_else(|| host::read("/usr/lib/os-release")).map(|t| parse_os_release(&t)).unwrap_or_default();
     // Omarchy is Arch Linux with a Hyprland desktop on top and keeps Arch's os-release, so recognise it by its own folder.
-    if std::path::Path::new("/usr/share/omarchy").is_dir() && !d.name.to_lowercase().contains("omarchy") {
+    if host::exists("/usr/share/omarchy") && !d.name.to_lowercase().contains("omarchy") {
         d.name = if d.name.is_empty() { "Omarchy".into() } else { format!("{} (Omarchy)", d.name) };
     }
     d
@@ -125,7 +125,7 @@ pub fn distro() -> Distro {
 /// The system is one read-only image (Fedora Silverblue, Kinoite, Bazzite…): apps come from Flatpak, and packages
 /// are layered with rpm-ostree.
 pub fn image_based() -> bool {
-    std::path::Path::new("/run/ostree-booted").exists()
+    host::exists("/run/ostree-booted")
 }
 
 pub fn in_wsl() -> bool {
@@ -490,13 +490,13 @@ pub fn scan_manager(key: &str) -> Vec<InstalledApp> {
         "pacman" => shell::out("pacman", &["-Qen"], 60).map(|t| parse_pacman(&t)).unwrap_or_default(),
         "aur" => shell::out("pacman", &["-Qem"], 60).map(|t| parse_pacman_as(&t, "aur")).unwrap_or_default(),
         "zypper" => {
-            let auto: HashSet<String> = fs::read_to_string("/var/lib/zypp/AutoInstalled")
+            let auto: HashSet<String> = host::read("/var/lib/zypp/AutoInstalled")
                 .map(|t| t.lines().map(|l| l.trim().to_string()).collect())
                 .unwrap_or_default();
             rpm_all().into_iter().filter(|a| !auto.contains(&a.id) && a.id != "gpg-pubkey").collect()
         }
         "apk" => {
-            let world = fs::read_to_string("/etc/apk/world").map(|t| parse_apk_world(&t)).unwrap_or_default();
+            let world = host::read("/etc/apk/world").map(|t| parse_apk_world(&t)).unwrap_or_default();
             let vers: Vec<(String, String)> = shell::out("apk", &["list", "-I"], 60).map(|t| parse_apk_list(&t)).unwrap_or_default();
             world
                 .into_iter()
@@ -507,7 +507,7 @@ pub fn scan_manager(key: &str) -> Vec<InstalledApp> {
                 .collect()
         }
         "xbps" => shell::out("xbps-query", &["-m"], 60).map(|t| parse_xbps(&t)).unwrap_or_default(),
-        "portage" => fs::read_to_string("/var/lib/portage/world").map(|t| parse_portage_world(&t)).unwrap_or_default(),
+        "portage" => host::read("/var/lib/portage/world").map(|t| parse_portage_world(&t)).unwrap_or_default(),
         "nix" => shell::out("nix-env", &["-q"], 90).map(|t| parse_nix_env(&t)).unwrap_or_default(),
         "flatpak" => shell::out("flatpak", &["list", "--app", "--columns=application,name,version"], 60).map(|t| parse_flatpak(&t)).unwrap_or_default(),
         "snap" => shell::out("snap", &["list"], 60).map(|t| parse_snap(&t)).unwrap_or_default(),

@@ -551,6 +551,9 @@ pub fn backup(opts: &BackupOptions, job: &Job) -> Result<Report> {
     if opts.password.is_none() && opts.sources.iter().any(secret) {
         bail!("Keys and app data (SSH, GPG, Claude and the like) are only backed up encrypted. Set a password, or leave them out.");
     }
+    for f in opts.sources.iter().map(|s| s.path.as_path()).chain([opts.out.as_path()]) {
+        crate::host::check_reachable(f)?;
+    }
     let p = &job.progress;
     p.set_phase(Phase::Preparing);
     let base = match &opts.base {
@@ -1642,6 +1645,7 @@ impl Restorer<'_> {
 }
 
 pub fn restore(o: &RestoreOptions, job: &Job) -> Result<Report> {
+    crate::host::check_reachable(&o.dest)?;
     let p = &job.progress;
     p.set_phase(Phase::Preparing);
     p.set_item("Opening archive");

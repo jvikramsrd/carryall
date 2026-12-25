@@ -55,6 +55,7 @@ Download from the [latest release](https://github.com/jvikramsrd/carryall/releas
 | Debian, Ubuntu, Pop!_OS, Mint and relatives | `carryall_<version>_amd64.deb` | `sudo apt install ./carryall_<version>_amd64.deb` |
 | Fedora, RHEL, AlmaLinux, Rocky, openSUSE | `carryall-<version>-1.el9.x86_64.rpm` | `sudo dnf install ./carryall-<version>-1.el9.x86_64.rpm`, or on openSUSE `sudo zypper --no-gpg-checks install ./carryall-<version>-1.el9.x86_64.rpm` (the packages are unsigned) |
 | Arch, Omarchy, Manjaro, EndeavourOS | build the package from this repository | `git clone https://github.com/jvikramsrd/carryall && cd carryall/packaging/arch && makepkg -si` (needs `base-devel`; `makepkg -s` installs Rust for you) |
+| Any Linux with [Flatpak](https://flatpak.org/setup/) | `carryall-<version>-x86_64.flatpak` | `flatpak install --user ./carryall-<version>-x86_64.flatpak`, see [The Flatpak](#the-flatpak). From 0.1.8 |
 | NixOS, Nix | not packaged yet | use the static command-line build below, or `cargo build --release` |
 
 Releases after 0.1.3 are built by GitHub from the tagged source (`.github/workflows/release.yml`), and GitHub signs a
@@ -63,6 +64,25 @@ record of that. With the [GitHub CLI](https://cli.github.com) you can check that
 ```sh
 gh attestation verify carryall_<version>_amd64.deb --repo jvikramsrd/carryall
 ```
+
+### The Flatpak
+
+It is for systems without a package above, and for read-only ones such as Fedora Silverblue and Bazzite. The first
+install also fetches the runtime from Flathub. Start it from the app menu, or use the command line like this:
+
+```sh
+flatpak run io.github.jvikramsrd.carryall --help
+```
+
+- **It is not shut in.** Carryall has to read your files, list this computer's packages, and use its scheduler, `rclone`
+  and password store. So the Flatpak may read and write your files and run programs outside its sandbox. Trust it as
+  much as you would the `.deb`.
+- It uses the same settings as the other packages, and shows the same schedules. A schedule starts the version it was
+  made with, so make it again after you switch.
+- It cannot save to, or back up, system folders such as `/etc` and `/var`, and says so.
+- Environment variables such as `RCLONE_CONFIG` do not reach the programs it starts outside.
+- A drive that was connected after Carryall was started may not be reachable until you start Carryall again.
+- It is not on Flathub, so it does not update itself: install the new file over the old one.
 
 **Which version has what.** This page describes the source on the `main` branch. A release file's name tells you its
 version; `carryall --version` prints it. **v0.1.0 does not have incremental or automatic backups, and it has a restore
@@ -103,8 +123,9 @@ cargo build --release --no-default-features --target x86_64-unknown-linux-musl
 support, for example AlmaLinux 9, which has glibc 2.34):
 
 ```sh
-packaging/deb/build-deb.sh target/release/carryall dist 0.1.7     # needs dpkg-deb
-packaging/rpm/build-rpm.sh target/release/carryall dist 0.1.7     # needs rpmbuild
+packaging/deb/build-deb.sh target/release/carryall dist 0.1.8     # needs dpkg-deb
+packaging/rpm/build-rpm.sh target/release/carryall dist 0.1.8     # needs rpmbuild
+packaging/flatpak/build-flatpak.sh target/release/carryall dist 0.1.8     # needs flatpak and appstreamcli
 ```
 
 ## Moving to another system, step by step
@@ -501,6 +522,7 @@ anything irreplaceable.
 | Windows ⇄ Linux | An encrypted archive made on Windows restored on Linux and the reverse, checksums compared (needs the console build of the Windows exe, see [Command line](#command-line)) | `tests/linux/cross-os.ps1` |
 | Linux packaging | `install.sh` and `uninstall.sh` in a throwaway home | `tests/linux/packaging-test.sh` |
 | `.deb` / `.rpm` / Arch package | Install the package, check its files, use it from the command line (backup, verify, restore, wrong password), verify the package, remove it and check nothing is left | `tests/linux/package-install-test.sh <package>` |
+| Flatpak | The installed Flatpak with its real runtime: that it sees this computer and not its sandbox, backup and restore, refusing folders only the sandbox has, a cron job, `rclone`, the GUI self-test | `tests/linux/flatpak-test.sh` |
 | Nix | Real `nix-env` availability checks and installs from a generated script | `tests/linux/nix-test.sh <binary> <fixtures>` |
 
 `tests/linux/distro-test.sh` is the one script behind the distribution tests. It installs packages as root, so run it
@@ -718,6 +740,7 @@ Layout:
 | `src/crypto.rs` | Streaming encryption |
 | `src/auto.rs`, `src/schedule.rs` | Automatic backups and the systemd, cron and Task Scheduler glue |
 | `src/cleanup.rs`, `src/remote.rs`, `src/keyring.rs` | Removing old sets, copies through rclone, the system's password store |
+| `src/host.rs` | Reading system files and running programs of the computer, also from inside the Flatpak |
 | `src/device.rs` | The steps that usually follow a restore, for this computer |
 | `src/apps.rs` | Reads installed apps from each package manager |
 | `src/catalog.rs`, `data/catalog.json` | App catalog: identifiers per package manager, alternatives, licence notes, settings folders, your own entries |
@@ -725,7 +748,7 @@ Layout:
 | `src/cli.rs`, `src/main.rs` | Command line and entry point |
 | `src/ui/` | The egui interface |
 | `tests/linux/`, `tests/fixtures/` | Distribution test harness |
-| `packaging/` | Desktop entry and icon, install scripts, `.deb`, `.rpm` and Arch `PKGBUILD` |
+| `packaging/` | Desktop entry and icon, install scripts, `.deb`, `.rpm`, Flatpak and Arch `PKGBUILD` |
 
 ## Limits that remain
 

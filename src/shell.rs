@@ -1,7 +1,7 @@
 //! Running external tools (package managers) safely: no shell, no stdin, hard timeout.
 
 use std::io::Read;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 #[allow(dead_code)] // `code` and `stderr` are kept for diagnostics
@@ -14,7 +14,7 @@ pub struct Output {
 
 fn spawn(program: &str, args: &[&str]) -> std::io::Result<std::process::Child> {
     let build = |prog: &str, a: &[&str]| {
-        let mut c = Command::new(prog);
+        let mut c = crate::host::command(prog);
         c.args(a).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         #[cfg(windows)]
         {

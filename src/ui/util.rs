@@ -82,7 +82,7 @@ pub fn reveal(p: &Path) {
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         let dir = if p.is_file() { p.parent().unwrap_or(p) } else { p };
-        let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
+        let _ = crate::host::command_that_stays("xdg-open").arg(dir).spawn();
     }
 }
 

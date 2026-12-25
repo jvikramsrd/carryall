@@ -44,15 +44,17 @@ pub fn remove(name: &str) -> Result<bool> {
 mod imp {
     use anyhow::{Context, Result, bail};
     use std::io::{Read, Write};
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     use std::time::{Duration, Instant};
+
+    const NEEDS: &str = "The system's password store needs the program secret-tool (package libsecret or libsecret-tools)";
 
     /// Run secret-tool. A locked keyring may ask on screen, so wait a while, but not forever: a schedule may be alone.
     fn tool(args: &[&str], input: Option<&str>) -> Result<(bool, String, String)> {
-        let mut c = Command::new("secret-tool");
+        let mut c = crate::host::command("secret-tool");
         c.args(args).stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
         crate::notify::session_bus(&mut c);
-        let mut child = c.spawn().context("The system's password store needs the program secret-tool (package libsecret or libsecret-tools)")?;
+        let mut child = c.spawn().context(NEEDS)?;
         if let (Some(text), Some(mut stdin)) = (input, child.stdin.take()) {
             stdin.write_all(text.as_bytes())?;
         }
@@ -68,6 +70,9 @@ mod imp {
             }
             std::thread::sleep(Duration::from_millis(30));
         };
+        if crate::host::missing(status.code()) {
+            bail!(NEEDS);
+        }
         // a password and an error message are far smaller than a pipe, so reading after the end cannot block the tool
         let (mut out, mut err) = (String::new(), String::new());
         child.stdout.take().context("no output")?.read_to_string(&mut out)?;

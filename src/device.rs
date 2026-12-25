@@ -7,8 +7,8 @@
 //! The advice comes from the post-install guides collected in `docs/research/post-install-notes.md`.
 
 use crate::apps::{self, Distro, Os};
+use crate::host;
 use std::fs;
-use std::path::Path;
 use std::sync::OnceLock;
 
 /// Which family of package manager this computer uses.
@@ -113,9 +113,9 @@ pub fn detect() -> Profile {
     // Inside WSL the hardware belongs to Windows: WSL shows the host's battery, and the graphics driver is
     // Windows'. So only Windows' own steps apply to the hardware, and the Linux hardware checks are skipped.
     let linux_hardware = !windows && !wsl;
-    let text = |p: &str| fs::read_to_string(p).unwrap_or_default();
-    let there = |p: &str| Path::new(p).exists();
-    let on_path = |program: &str| std::env::var_os("PATH").is_some_and(|v| std::env::split_paths(&v).any(|d| d.join(program).is_file()));
+    let text = |p: &str| host::read(p).unwrap_or_default();
+    let there = host::exists;
+    let on_path = |program: &str| host::find_program(program).is_some();
     Profile {
         ubuntu_based: d.id == "ubuntu" || d.id_like.iter().any(|l| l == "ubuntu"),
         omarchy: d.name.contains("Omarchy"),
@@ -125,9 +125,9 @@ pub fn detect() -> Profile {
         selinux: !windows && there("/sys/fs/selinux/enforce"),
         has_fwupd: linux_hardware && on_path("fwupdmgr"),
         has_flatpak: !windows && on_path("flatpak"),
-        has_flathub: !windows && (has_flathub(&text("/var/lib/flatpak/repo/config")) || dirs::data_dir().is_some_and(|h| has_flathub(&fs::read_to_string(h.join("flatpak/repo/config")).unwrap_or_default()))),
+        has_flathub: !windows && (has_flathub(&text("/var/lib/flatpak/repo/config")) || dirs::data_dir().is_some_and(|h| has_flathub(&text(&h.join("flatpak/repo/config").to_string_lossy())))),
         has_rpmfusion: there("/etc/yum.repos.d/rpmfusion-free.repo"),
-        has_epel: there("/etc/yum.repos.d/epel.repo") || fs::read_dir("/etc/yum.repos.d").is_ok_and(|d| d.flatten().any(|f| f.file_name().to_string_lossy().starts_with("oracle-epel"))),
+        has_epel: there("/etc/yum.repos.d/epel.repo") || host::names("/etc/yum.repos.d").iter().any(|f| f.starts_with("oracle-epel")),
         has_aur_helper: !windows && (on_path("yay") || on_path("paru")),
         has_multilib: has_multilib(&text("/etc/pacman.conf")),
         nvidia_works: linux_hardware && there("/proc/driver/nvidia/version"),
@@ -232,9 +232,9 @@ fn linux_has_nvidia() -> bool {
 /// Several distros (Fedora among them) let only root look into the EFI partition, so its files alone would miss Windows.
 /// The names of partitions are readable by everyone, and only Windows Setup makes one with this name.
 fn linux_has_windows() -> bool {
-    fs::read_dir("/dev/disk/by-partlabel").into_iter().flatten().flatten().any(|e| is_windows_partition(&e.file_name().to_string_lossy()))
-        || ["/boot/efi", "/efi", "/boot"].iter().any(|d| Path::new(d).join("EFI/Microsoft").is_dir())
-        || has_ntfs_mount(&fs::read_to_string("/proc/mounts").unwrap_or_default())
+    host::names("/dev/disk/by-partlabel").iter().any(|n| is_windows_partition(n))
+        || ["/boot/efi", "/efi", "/boot"].iter().any(|d| host::exists(&format!("{d}/EFI/Microsoft")))
+        || has_ntfs_mount(&host::read("/proc/mounts").unwrap_or_default())
 }
 
 /// udev writes a space in a partition name as `\x20`.

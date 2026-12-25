@@ -74,6 +74,10 @@ jobs:
           path: packaging/arch/out/*.pkg.tar.zst
           if-no-files-found: error
 
+  flatpak:
+    needs: version
+    uses: ./.github/workflows/flatpak.yml
+
   static-cli:
     needs: version
     runs-on: ubuntu-latest
@@ -152,9 +156,9 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: [linux, arch, static-cli, windows, sign-windows]
+    needs: [linux, arch, flatpak, static-cli, windows, sign-windows]
     # signing for Windows may be skipped, but nothing may have failed
-    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && needs.linux.result == 'success' && needs.arch.result == 'success' && needs.static-cli.result == 'success' && needs.windows.result == 'success' }}
+    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && needs.linux.result == 'success' && needs.arch.result == 'success' && needs.flatpak.result == 'success' && needs.static-cli.result == 'success' && needs.windows.result == 'success' }}
     runs-on: ubuntu-latest
     environment: release
     # only this job can write and has the key, and it runs none of the project's code
@@ -187,7 +191,7 @@ jobs:
           rpm --define "_dbpath $GNUPGHOME/rpmdb" --import dist/carryall-signing-key.asc
           rpm --define "_dbpath $GNUPGHOME/rpmdb" --checksig dist/*.rpm | tee "$GNUPGHOME/check"
           ! grep -qv 'signatures OK' "$GNUPGHOME/check"
-          for f in dist/*.pkg.tar.zst dist/*.deb; do sign --detach-sign "$f"; done
+          for f in dist/*.pkg.tar.zst dist/*.deb dist/*.flatpak; do sign --detach-sign "$f"; done
           (cd dist && sha256sum -- * > ../SHA256SUMS) && mv SHA256SUMS dist/
           sign --armor --detach-sign dist/SHA256SUMS
           gpg --batch --verify dist/SHA256SUMS.asc dist/SHA256SUMS

@@ -14,6 +14,7 @@ mod crypto;
 mod device;
 mod drives;
 mod found;
+mod host;
 mod keyring;
 mod notify;
 mod plan;
@@ -29,6 +30,7 @@ mod ui;
 use clap::Parser;
 
 fn main() {
+    host::use_real_folders();
     if std::env::args().len() > 1 {
         #[cfg(all(windows, feature = "gui", not(debug_assertions)))]
         attach_console();

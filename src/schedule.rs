@@ -9,6 +9,7 @@
 //! (`Carryall\<name>` on Windows). Every value that ends up in a unit file, crontab line or task is quoted for
 //! that scheduler, and values that cannot be quoted safely are refused.
 
+use crate::host;
 use anyhow::{Context, Result, anyhow, bail};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -177,6 +178,8 @@ pub fn systemd_units(s: &Spec) -> Result<(String, String)> {
     Ok((service, timer))
 }
 
+const CRON_BUS: &str = "XDG_RUNTIME_DIR=/run/user/$(id -u) ";
+
 /// One crontab line, tagged so it can be found again.
 pub fn cron_line(s: &Spec) -> Result<String> {
     if !valid_name(&s.name) {
@@ -187,7 +190,10 @@ pub fn cron_line(s: &Spec) -> Result<String> {
         Every::Daily => format!("{} {} * * *", s.minute, s.hour),
         Every::Weekly(d) => format!("{} {} * * {}", s.minute, s.hour, d as u32 % 7 + 1),
     };
-    let mut cmd = sh_quote(&s.exe.to_string_lossy())?;
+    // Flatpak finds the message bus through this, and cron does not set it. Without the bus Carryall could not leave the
+    // sandbox to read the app list, use the password store or show a notice.
+    let bus = if s.args.get(1).is_some_and(|a| a == host::APP_ID) { CRON_BUS } else { "" };
+    let mut cmd = format!("{bus}{}", sh_quote(&s.exe.to_string_lossy())?);
     for a in &s.args {
         cmd.push(' ');
         cmd.push_str(&sh_quote(a)?);
@@ -307,11 +313,11 @@ pub fn detect_backend() -> Result<Backend> {
     if cfg!(windows) {
         return Ok(Backend::Schtasks);
     }
-    if ok(Command::new("systemctl").args(["--user", "show-environment"])) {
+    if ok(host::command("systemctl").args(["--user", "show-environment"])) {
         return Ok(Backend::Systemd);
     }
     // `crontab -l` fails with a status of 1 when the user has no crontab yet, but it must at least start
-    if Command::new("crontab").arg("-l").output().is_ok() {
+    if host::command("crontab").arg("-l").output().is_ok_and(|o| !host::missing(o.status.code())) {
         return Ok(Backend::Cron);
     }
     bail!("Neither systemd user timers nor cron are available on this computer, so there is nothing to schedule with.")
@@ -322,14 +328,14 @@ fn unit_dir() -> Result<PathBuf> {
 }
 
 fn read_crontab() -> Result<String> {
-    let o = Command::new("crontab").arg("-l").output().context("running crontab")?;
+    let o = host::command("crontab").arg("-l").output().context("running crontab")?;
     // no crontab yet is an empty one
     Ok(if o.status.success() { String::from_utf8_lossy(&o.stdout).into_owned() } else { String::new() })
 }
 
 fn write_crontab(text: &str) -> Result<()> {
     use std::io::Write;
-    let mut child = Command::new("crontab").arg("-").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped()).spawn().context("running crontab")?;
+    let mut child = host::command("crontab").arg("-").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped()).spawn().context("running crontab")?;
     child.stdin.take().ok_or_else(|| anyhow!("crontab has no input"))?.write_all(text.as_bytes())?;
     let out = child.wait_with_output()?;
     if !out.status.success() {
@@ -366,7 +372,7 @@ pub fn add(s: &Spec, backend: Backend, print_only: bool) -> Result<String> {
                 }
                 std::fs::write(&path, text).with_context(|| format!("writing {}", path.display()))?;
             }
-            if !ok(Command::new("systemctl").args(["--user", "daemon-reload"])) || !ok(Command::new("systemctl").args(["--user", "enable", "--now", &format!("carryall-{}.timer", s.name)])) {
+            if !ok(host::command("systemctl").args(["--user", "daemon-reload"])) || !ok(host::command("systemctl").args(["--user", "enable", "--now", &format!("carryall-{}.timer", s.name)])) {
                 bail!("The unit files were written to {} but systemd did not accept them. Check: systemctl --user status carryall-{}.timer", dir.display(), s.name);
             }
             Ok(format!("Scheduled with {} (carryall-{}.timer). Missed backups run when the computer is next on, as long as you are signed in or lingering is enabled (loginctl enable-linger).", backend.label(), s.name))
@@ -388,7 +394,7 @@ pub fn add(s: &Spec, backend: Backend, print_only: bool) -> Result<String> {
             }
             let file = std::env::temp_dir().join(format!("carryall-task-{}-{}.xml", std::process::id(), s.name));
             std::fs::write(&file, utf16_file(&xml)).context("writing the task file")?;
-            let out = Command::new("schtasks").args(["/Create", "/TN", &task, "/XML"]).arg(&file).arg("/F").output();
+            let out = host::command("schtasks").args(["/Create", "/TN", &task, "/XML"]).arg(&file).arg("/F").output();
             let _ = std::fs::remove_file(&file);
             let out = out.context("running schtasks")?;
             if !out.status.success() {
@@ -410,14 +416,14 @@ pub fn remove(name: &str, backend: Backend) -> Result<String> {
             if !timer.exists() {
                 bail!("There is no Carryall schedule called {name}.");
             }
-            let _ = Command::new("systemctl").args(["--user", "disable", "--now", &format!("carryall-{name}.timer")]).output();
+            let _ = host::command("systemctl").args(["--user", "disable", "--now", &format!("carryall-{name}.timer")]).output();
             for ext in ["timer", "service"] {
                 let p = dir.join(format!("carryall-{name}.{ext}"));
                 if std::fs::read_to_string(&p).is_ok_and(|t| t.starts_with(MARK)) {
                     std::fs::remove_file(&p)?;
                 }
             }
-            let _ = Command::new("systemctl").args(["--user", "daemon-reload"]).output();
+            let _ = host::command("systemctl").args(["--user", "daemon-reload"]).output();
             Ok(format!("Removed the schedule {name}. Backups already made were not touched."))
         }
         Backend::Cron => {
@@ -430,13 +436,13 @@ pub fn remove(name: &str, backend: Backend) -> Result<String> {
             Ok(format!("Removed the schedule {name}. Backups already made were not touched."))
         }
         Backend::Schtasks => {
-            let out = Command::new("schtasks").args(["/Delete", "/TN", &format!("Carryall\\{name}"), "/F"]).output().context("running schtasks")?;
+            let out = host::command("schtasks").args(["/Delete", "/TN", &format!("Carryall\\{name}"), "/F"]).output().context("running schtasks")?;
             if !out.status.success() {
                 bail!("Could not remove the task: {}", String::from_utf8_lossy(&out.stderr).trim());
             }
             // Tidy up: remove the now empty "Carryall" folder. Windows refuses ("The directory is not empty") while
             // another task is still in it, so this cannot remove anything else; a failure is of no interest.
-            let _ = Command::new("schtasks").args(["/Delete", "/TN", "\\Carryall", "/F"]).output();
+            let _ = host::command("schtasks").args(["/Delete", "/TN", "\\Carryall", "/F"]).output();
             Ok(format!("Removed the schedule {name}. Backups already made were not touched."))
         }
     }
@@ -469,7 +475,8 @@ pub fn cron_program(line: &str) -> Option<String> {
     for _ in 0..5 {
         rest = rest.trim_start().split_once(char::is_whitespace)?.1;
     }
-    let rest = rest.trim_start().strip_prefix('\'')?;
+    let rest = rest.trim_start();
+    let rest = rest.strip_prefix(CRON_BUS).unwrap_or(rest).strip_prefix('\'')?;
     let end = rest.find('\'')?;
     if rest[end..].starts_with("'\\''") {
         return None; // a quote inside the path: not worth parsing
@@ -523,7 +530,7 @@ pub fn backup_folders() -> Vec<PathBuf> {
         Ok(Backend::Cron) => read_crontab().unwrap_or_default().lines().filter(|l| l.contains("# carryall:")).map(String::from).collect(),
         Ok(Backend::Schtasks) => {
             let ask = |args: &[&str]| {
-                let mut c = Command::new("schtasks");
+                let mut c = host::command("schtasks");
                 #[cfg(windows)]
                 {
                     use std::os::windows::process::CommandExt;
@@ -547,7 +554,7 @@ pub const WARNING: &str = "  - WARNING: ";
 /// folder): the scheduler would fail every time and nobody would see it.
 fn program_note(program: Option<String>) -> String {
     match program {
-        Some(p) if !Path::new(&p).exists() => format!("{WARNING}the program {p} is missing, so this will not run. Add the schedule again with the program you use now."),
+        Some(p) if !host::exists(&p) => format!("{WARNING}the program {p} is missing, so this will not run. Add the schedule again with the program you use now."),
         _ => String::new(),
     }
 }
@@ -575,12 +582,12 @@ pub fn list(backend: Backend) -> Result<Vec<String>> {
             }
         }
         Backend::Schtasks => {
-            let out = Command::new("schtasks").args(["/Query", "/FO", "CSV", "/NH"]).output().context("running schtasks")?;
+            let out = host::command("schtasks").args(["/Query", "/FO", "CSV", "/NH"]).output().context("running schtasks")?;
             for l in String::from_utf8_lossy(&out.stdout).lines() {
                 let mut f = l.trim_start_matches('"').split("\",\"");
                 if let (Some(n), next) = (f.next(), f.next()) {
                     if let Some(name) = n.strip_prefix("\\Carryall\\") {
-                        let xml = Command::new("schtasks").args(["/Query", "/TN", n, "/XML"]).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+                        let xml = host::command("schtasks").args(["/Query", "/TN", n, "/XML"]).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
                         v.push(format!("{name}  (next run: {}){}", next.unwrap_or("?"), program_note(xml.and_then(|x| task_program(&x)))));
                     }
                 }
@@ -628,7 +635,16 @@ pub fn make_spec(n: &NewSchedule) -> Result<Spec> {
     if !encrypted && n.dirs.iter().any(|d| crate::secrets::label_of(d).is_some()) {
         bail!("Keys and app data are only backed up encrypted: choose a password (or a password file), or leave them out.");
     }
-    let mut args: Vec<String> = Vec::new();
+    // a scheduler works outside a Flatpak, where only `flatpak run` can start this program
+    let (exe, mut args) = if host::flatpak() {
+        let flatpak = host::find_program("flatpak").ok_or_else(|| anyhow!("The flatpak command was not found on this computer, so a schedule could not start Carryall."))?;
+        (flatpak, vec!["run".to_string(), host::APP_ID.to_string()])
+    } else {
+        (this_program()?, Vec::new())
+    };
+    for d in n.dirs.iter().chain([&n.dir]) {
+        host::check_reachable(d)?;
+    }
     if let Some(f) = &n.password_file {
         crate::auto::read_password_file(f)?; // fail now, not at 2 a.m.
         args.extend(["--password-file".to_string(), std::path::absolute(f)?.to_string_lossy().into_owned()]);
@@ -659,7 +675,7 @@ pub fn make_spec(n: &NewSchedule) -> Result<Spec> {
         args.extend(["--copy-to".to_string(), d.clone()]);
     }
     args.extend(folders.iter().map(|f| plain(f)));
-    Ok(Spec { name: n.name.clone(), every: n.every, hour: n.hour, minute: n.minute, exe: this_program()?, args })
+    Ok(Spec { name: n.name.clone(), every: n.every, hour: n.hour, minute: n.minute, exe, args })
 }
 
 /// Where the program that will be run lives (it is what the scheduler will start).
@@ -872,6 +888,13 @@ mod tests {
         let x = task_xml(&Spec { exe: PathBuf::from("C:\\Program Files\\Carry & all\\carryall.exe"), ..spec(&["auto-backup"]) }, "2000-01-01").unwrap();
         assert_eq!(task_program(&x).as_deref(), Some("C:\\Program Files\\Carry & all\\carryall.exe"));
         assert_eq!(task_program("<Command>C:\\caf\u{fffd}\\x.exe</Command>"), None, "text that was not read correctly is not judged");
+        // the Flatpak is started by flatpak
+        let f = Spec { exe: PathBuf::from("/usr/bin/flatpak"), ..spec(&["run", host::APP_ID, "auto-backup", "--dir", "/home/me/B", "--name", "pc"]) };
+        let line = cron_line(&f).unwrap();
+        assert!(line.contains("* * * XDG_RUNTIME_DIR=/run/user/$(id -u) '/usr/bin/flatpak' 'run' 'io.github.jvikramsrd.carryall' 'auto-backup'"), "{line}");
+        assert_eq!(cron_program(&line).as_deref(), Some("/usr/bin/flatpak"));
+        assert_eq!(saves_to(&line), Some(PathBuf::from("/home/me/B")));
+        assert_eq!(systemd_program(&systemd_units(&f).unwrap().0).as_deref(), Some("/usr/bin/flatpak"));
         // the warning appears only for a program that is really gone
         assert!(program_note(Some("/definitely/not/here/carryall".into())).contains("is missing"));
         assert_eq!(program_note(None), "");
