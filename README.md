@@ -533,6 +533,10 @@ containers (Debian, Ubuntu, Fedora, AlmaLinux, Arch, openSUSE Tumbleweed and Alp
 
 ### What has been run
 
+**For 0.1.8** (25 December 2026, on Ubuntu 24.04): the unit tests, `features-test.sh`, `incremental-test.sh`,
+`keys-test.sh` and `read-once-test.sh`. `flatpak-test.sh` runs on GitHub for each release, with the runtime from Flathub.
+The Flatpak was not tried on a real desktop: not its file dialogs, a USB stick, or the desktop's password store.
+
 **For 0.1.4** (22 December 2026, on a Fedora 45 laptop, everything in throwaway containers):
 
 - `distro-test.sh`, no failures: Debian 13 (38 checks), Ubuntu 24.04 (38), Fedora 45 (37), AlmaLinux 9 (39), Arch (38),
@@ -760,7 +764,8 @@ Some earlier limitations are gone; the ones below are real and are not something
 - **Automatic backups** need the computer to be on (systemd and Windows catch up on a missed run, cron does not), run on
   Windows only while you are signed in, and need the program to stay where it was when the schedule was made. A password
   in the system's store is only there while you are signed in; a password file can be used by anyone who can read it.
-- **Old backups pile up** unless you set how many to keep. Copies elsewhere are never removed for you.
+- **Old backups pile up** unless you set how many to keep. When a folder is empty in the newest backup, the last
+  set that still has its files is kept on top, in case its drive was only unplugged. Copies elsewhere are never removed for you.
 - **The Windows program is not code-signed, and the packages have no GPG signature.** The release workflow can add both
   once the owner has set up an account and a key: see [docs/SIGNING.md](docs/SIGNING.md).
 - **The app catalog covers 93 popular apps** (plus the ones you add yourself). For anything else Carryall can only

@@ -115,12 +115,18 @@ impl Settings {
     }
 
     pub fn load() -> Self {
-        let mut s: Settings = Self::file()
-            .and_then(|f| fs::read(f).ok())
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
+        let mut s = Self::file().map(|f| Self::read(&f)).unwrap_or_default();
         s.fill_sources();
         s
+    }
+
+    /// Settings that cannot be understood are put aside, not lost: the next save would replace them.
+    fn read(file: &std::path::Path) -> Settings {
+        let Ok(b) = fs::read(file) else { return Settings::default() };
+        serde_json::from_slice(&b).unwrap_or_else(|_| {
+            let _ = fs::write(file.with_extension("json.broken"), &b);
+            Settings::default()
+        })
     }
 
     /// Make sure every standard folder on this machine is listed (new installs, new folders).
@@ -146,7 +152,10 @@ impl Settings {
             fs::create_dir_all(d)?;
         }
         let tmp = file.with_extension("json.tmp");
-        fs::write(&tmp, serde_json::to_vec_pretty(self).unwrap_or_default())?;
+        let mut f = fs::File::create(&tmp)?;
+        std::io::Write::write_all(&mut f, &serde_json::to_vec_pretty(self)?)?;
+        let _ = f.sync_all(); // or a power cut could leave an empty file under the real name
+        drop(f);
         fs::rename(tmp, file)
     }
 
@@ -181,5 +190,24 @@ impl Settings {
             h.last_verified_unix = Some(core::now_unix());
             h.verify_ok = Some(ok);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_that_cannot_be_read_are_put_aside() {
+        let d = std::env::temp_dir().join(format!("pb-settings-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        let f = d.join("settings.json");
+        fs::write(&f, "{\"text_scale\": 120}").unwrap();
+        assert_eq!(Settings::read(&f).text_scale, 120);
+        assert!(!d.join("settings.json.broken").exists());
+        fs::write(&f, "{\"text_scale\": 12").unwrap();
+        assert_eq!(Settings::read(&f).text_scale, 100);
+        assert_eq!(fs::read_to_string(d.join("settings.json.broken")).unwrap(), "{\"text_scale\": 12");
+        let _ = fs::remove_dir_all(&d);
     }
 }

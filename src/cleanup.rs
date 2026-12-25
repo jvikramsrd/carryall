@@ -35,18 +35,25 @@ fn belongs(file: &str, name: &str) -> bool {
     crate::auto::parse_stamp(stamp).is_some() || (stamp.len() == 15 && stamp.as_bytes()[8] == b'-' && stamp.bytes().enumerate().all(|(i, b)| i == 8 || b.is_ascii_digit()))
 }
 
+/// The name of a backup file without its time stamp, or None for a file that is not named like one.
+fn name_of(file: &str) -> Option<&str> {
+    let stem = file.strip_suffix(".enc").unwrap_or(file).strip_suffix(".tar.zst")?;
+    // the stamp is 16 characters (automatic) or 15 (made in the app), after a dash
+    [17, 16].iter().find_map(|len| stem.len().checked_sub(*len).and_then(|at| stem.get(..at)).filter(|name| !name.is_empty() && belongs(file, name)))
+}
+
+/// Named like a backup made by a schedule or in the app, finished or still being written.
+pub fn is_backup(file: &str) -> bool {
+    name_of(file.strip_suffix(".partial").unwrap_or(file)).is_some()
+}
+
 /// The names backups in `dir` have, without the time stamp, and how many files each one has.
 pub fn names(dir: &Path) -> Vec<(String, usize)> {
     let mut n: std::collections::BTreeMap<String, usize> = Default::default();
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let file = e.file_name().to_string_lossy().into_owned();
-        let Some(stem) = file.strip_suffix(".enc").unwrap_or(&file).strip_suffix(".tar.zst") else { continue };
-        // the stamp is 16 characters (automatic) or 15 (made in the app), after a dash
-        for len in [17, 16] {
-            if let Some(name) = stem.len().checked_sub(len).and_then(|at| stem.get(..at)).filter(|name| !name.is_empty() && belongs(&file, name)) {
-                *n.entry(name.to_string()).or_default() += 1;
-                break;
-            }
+        if let Some(name) = name_of(&file) {
+            *n.entry(name.to_string()).or_default() += 1;
         }
     }
     n.into_iter().collect()
@@ -62,6 +69,8 @@ pub fn plan(dir: &Path, name: &str, keep: usize, password: Option<&str>) -> Resu
         ours: bool,
         id: String,
         parents: Vec<String>,
+        /// The folders in it, and how many files each one had.
+        folders: Vec<(String, u64)>,
     }
     let mut found: Vec<Found> = Vec::new();
     let mut unreadable_foreign = false;
@@ -73,7 +82,7 @@ pub fn plan(dir: &Path, name: &str, keep: usize, password: Option<&str>) -> Resu
         }
         let (path, ours) = (e.path(), belongs(&file, name));
         match core::read_header(&path, password) {
-            Ok(h) => found.push(Found { old: Old { bytes: e.metadata()?.len(), created_unix: h.created_unix, path }, ours, id: h.id, parents: h.parents.into_iter().map(|p| p.id).collect() }),
+            Ok(h) => found.push(Found { old: Old { bytes: e.metadata()?.len(), created_unix: h.created_unix, path }, ours, id: h.id, folders: h.labels.into_iter().map(|l| (l.name, l.files)).collect(), parents: h.parents.into_iter().map(|p| p.id).collect() }),
             Err(e) if ours => bail!("{file} could not be read, so it is not known which backups it needs. Nothing was deleted. ({e:#})"),
             Err(_) => unreadable_foreign |= core::is_encrypted(&path),
         }
@@ -116,11 +125,16 @@ pub fn plan(dir: &Path, name: &str, keep: usize, password: Option<&str>) -> Resu
     }
     let mut groups: Vec<Group> = groups.into_values().filter(|g| g.files.iter().any(|&i| found[i].ours)).collect();
     groups.sort_by_key(|g| std::cmp::Reverse(g.newest));
+    // A folder that is empty in the newest backup may be on a drive that is not connected. Then the newest set that
+    // still has its files can be the only copy, and it stays however many sets there are.
+    let newest = found.iter().filter(|f| f.ours).max_by_key(|f| f.old.created_unix);
+    let has = |g: &Group, folder: &str| g.whole && g.files.iter().any(|&i| found[i].folders.iter().any(|(n, files)| n == folder && *files > 0));
+    let last_with_files: Vec<usize> = newest.iter().flat_map(|f| &f.folders).filter(|(_, files)| *files == 0).filter_map(|(n, _)| groups.iter().position(|g| has(g, n))).collect();
     let mut p = Plan::default();
     let mut whole = 0;
-    for g in groups {
+    for (at, g) in groups.into_iter().enumerate() {
         // a set with a missing part cannot be restored, so it does not count as one of the kept ones
-        if whole < keep || g.foreign {
+        if whole < keep || g.foreign || last_with_files.contains(&at) {
             whole += usize::from(g.whole);
             p.kept_sets += 1;
             p.kept_files += g.files.len();
@@ -147,6 +161,26 @@ mod tests {
     use crate::core::{BackupOptions, Job, Progress, Source, backup};
     use std::fs;
     use std::sync::Arc;
+
+    #[test]
+    fn the_last_files_of_a_folder_that_became_empty_are_kept() {
+        let root = std::env::temp_dir().join(format!("pb-clean-empty-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (src, out) = (root.join("Docs"), root.join("out"));
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(&out).unwrap();
+        let day = |n: u32| out.join(format!("pc-202601{n:02}T000000Z.tar.zst"));
+        for n in 1..=4 {
+            // the drive is connected on the first two days
+            if n <= 2 { fs::write(src.join("a"), format!("{n}")).unwrap() } else { let _ = fs::remove_file(src.join("a")); }
+            make(&src, &day(n), None, None);
+        }
+        let gone: Vec<_> = plan(&out, "pc", 1, None).unwrap().delete.into_iter().map(|o| o.path).collect();
+        assert_eq!(gone.len(), 2, "{gone:?}");
+        assert!(gone.contains(&day(1)) && gone.contains(&day(3)));
+        assert!(is_backup("pc-20260101T000000Z.tar.zst.enc.partial") && is_backup("My PC-20260101-000000.tar.zst") && !is_backup("photos.tar.zst"));
+        let _ = fs::remove_dir_all(&root);
+    }
 
     fn make(src: &Path, out: &Path, pw: Option<&str>, base: Option<&Path>) {
         let job = Job { tx: std::sync::mpsc::channel().0, cancel: Arc::default(), progress: Arc::new(Progress::default()) };

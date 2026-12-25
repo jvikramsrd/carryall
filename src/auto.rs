@@ -234,16 +234,34 @@ fn record_success(dir: &Path, line: &str) {
 pub fn run(o: &AutoOptions, password: Option<String>, job: &Job) -> Result<Report> {
     // held until the very end: no other run may build on a backup that the clean-up is about to remove
     let mut lock = None;
+    let gone = emptied(o, password.as_deref());
     let result = run_inner(o, password.clone(), job, &mut lock);
     record(o, &result);
     let mut report = result?;
-    let after = afterwards(o, password.as_deref(), &mut report, job);
+    let after = afterwards(o, password.as_deref(), &mut report, gone, job);
     // last, because the clean-up may just have made room
     if let Some(text) = warn_space(o, crate::space::room(&o.dir)) {
         report.message.push_str(&format!(" {text}"));
     }
     after?;
     Ok(report)
+}
+
+/// Folders that are empty now and had files in the newest earlier backup. An unplugged drive often leaves its empty
+/// folder behind.
+fn emptied(o: &AutoOptions, password: Option<&str>) -> Vec<String> {
+    let empty: Vec<&PathBuf> = o.dirs.iter().filter(|d| fs::read_dir(d).is_ok_and(|mut r| r.next().is_none())).collect();
+    if empty.is_empty() {
+        return Vec::new();
+    }
+    let Some(h) = newest_previous(&o.dir, &o.name).and_then(|p| core::read_header(&p, password).ok()) else { return Vec::new() };
+    let had_files = |d: &&PathBuf| h.labels.iter().any(|l| l.files > 0 && l.name == label_for(d));
+    empty.into_iter().filter(had_files).map(|d| d.display().to_string()).collect()
+}
+
+/// What a folder is called in the backup.
+fn label_for(p: &Path) -> String {
+    crate::secrets::exact_label(p).map(String::from).or_else(|| p.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_else(|| "Folder".into())
 }
 
 /// The largest of the newest backups called `name` in `dir`.
@@ -283,7 +301,7 @@ fn warn_space(o: &AutoOptions, room: Option<crate::space::Room>) -> Option<Strin
 
 /// What is asked for on top of the backup itself: a copy elsewhere, a check, and only then making room. Each one that
 /// goes wrong is logged and shown, does not undo the backup, and keeps old backups from being deleted.
-fn afterwards(o: &AutoOptions, password: Option<&str>, report: &mut Report, job: &Job) -> Result<()> {
+fn afterwards(o: &AutoOptions, password: Option<&str>, report: &mut Report, gone: Vec<String>, job: &Job) -> Result<()> {
     let Some(archive) = report.path.clone() else { return Ok(()) };
     let mut say = |word: &str, text: String| {
         append_log(&o.dir, &format!("{word} {text}"));
@@ -295,6 +313,10 @@ fn afterwards(o: &AutoOptions, password: Option<&str>, report: &mut Report, job:
         notice(&o.dir, title, &e);
         problem.borrow_mut().get_or_insert(e);
     };
+    if !gone.is_empty() {
+        let e = anyhow::anyhow!("The backup was made, but {} had files last time and is empty now. Is its drive connected? The newest backup that still has the files is kept.", gone.join(" and "));
+        trouble("EMPTIED", "Carryall: a folder in your backup is empty", e);
+    }
     for dest in &o.copy_to {
         match crate::copies::copy(&archive, password, dest, job) {
             Ok(m) => say("COPIED", m),
@@ -397,7 +419,7 @@ fn run_inner(o: &AutoOptions, password: Option<String>, job: &Job, lock: &mut Op
     let sources = o
         .dirs
         .iter()
-        .map(|p| Source { label: crate::secrets::exact_label(p).map(String::from).or_else(|| p.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_else(|| "Folder".into()), path: p.clone(), excludes: Vec::new() })
+        .map(|p| Source { label: label_for(p), path: p.clone(), excludes: Vec::new() })
         .collect();
     // The backups themselves are often saved inside a folder that is being backed up: never back them up again
     // (nor the lock and the log, which are being written while the backup runs).
@@ -495,7 +517,7 @@ fn amount(s: &str) -> Option<(u64, u64)> {
 pub fn last_run(dir: &Path) -> Option<LastRun> {
     log_lines(dir).into_iter().rev().find_map(|(at, word, text)| match word.as_str() {
         "OK" => Some(LastRun { at, ok: true, text }),
-        "FAILED" | "DAMAGED" | "COPYFAILED" | "CLEANFAILED" => Some(LastRun { at, ok: false, text }),
+        "FAILED" | "DAMAGED" | "COPYFAILED" | "CLEANFAILED" | "EMPTIED" => Some(LastRun { at, ok: false, text }),
         _ => None,
     })
 }
@@ -582,6 +604,32 @@ mod tests {
         assert!(first_in(&d, marker.clone(), REMIND_EVERY) && !first_in(&d, marker.clone(), REMIND_EVERY));
         assert!(first_in(&d, marker, 0) && should_notify(&d, &d), "a failure is still shown");
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn an_unplugged_folder_is_noticed_and_other_backups_are_left_out() {
+        let root = tmp("emptied");
+        let (docs, usb, out) = (root.join("home/Docs"), root.join("usb"), root.join("home/B"));
+        for d in [&docs, &usb, &out] {
+            fs::create_dir_all(d).unwrap();
+        }
+        fs::write(docs.join("a"), "a").unwrap();
+        fs::write(usb.join("b"), "b").unwrap();
+        fs::write(out.join("other-20261220T100000Z.tar.zst"), "another schedule's").unwrap();
+        fs::write(out.join("mine.tar.zst"), "not a backup of ours").unwrap();
+        let o = AutoOptions { dir: out.clone(), name: "pc".into(), dirs: vec![root.join("home"), usb.clone()], incremental: false, full_every: 7, level: 1, excludes: vec![], apps: false, keep: 0, verify_days: 0, copy_to: vec![], low_space: 0 };
+        let r = run(&o, None, &job()).unwrap();
+        let paths: Vec<String> = core::read_manifest(&r.path.unwrap(), None).unwrap().entries.into_iter().map(|e| e.path).collect();
+        assert!(paths.iter().any(|p| p == "home/B/mine.tar.zst") && !paths.iter().any(|p| p.contains("other-")), "{paths:?}");
+        fs::remove_file(usb.join("b")).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1010));
+        let e = run(&o, None, &job()).unwrap_err().to_string();
+        assert!(e.contains("is empty now") && e.contains("usb"), "{e}");
+        assert_eq!(log_lines(&out).iter().filter(|l| l.1 == "OK").count(), 2, "the backup itself was made");
+        assert!(!last_run(&out).unwrap().ok);
+        std::thread::sleep(std::time::Duration::from_millis(1010));
+        run(&o, None, &job()).unwrap(); // said once: from then on it is simply empty
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

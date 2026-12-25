@@ -62,7 +62,10 @@ install -Dm644 %{_sourcedir}/THIRD-PARTY-LICENSES.txt %{buildroot}%{_licensedir}
 %changelog
 * Fri Dec 25 2026 Jyothi Vikrama Simha Reddy Dirisinapu <169219183+jvikramsrd@users.noreply.github.com> - 0.1.8-1
 - Carryall is also available as a Flatpak
-- Drives behind disk encryption are recognised without access to /dev/mapper
+- Two folders with the same name in one backup no longer make its check and restore fail
+- Files that grow during a backup are saved whole; a copy with a read error is made again by the next backup
+- Backups no longer contain the other backups in their folder
+- An emptied folder (an unplugged drive) is reported, and the last backup with its files is kept
 
 * Wed Dec 23 2026 Jyothi Vikrama Simha Reddy Dirisinapu <169219183+jvikramsrd@users.noreply.github.com> - 0.1.7-1
 - History and Home list automatic backups too, and backups made on the command line

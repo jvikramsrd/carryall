@@ -542,8 +542,32 @@ fn load_base(path: &Path, password: Option<&str>, out: &Path, job: &Job) -> Resu
         bail!("An encrypted backup can only build on an encrypted one, and {} is not encrypted. Make a new full backup first.", path.display());
     }
     let m = read_manifest(path, password)?;
-    let entries = m.entries.into_iter().map(|e| (e.path.clone(), e)).collect();
+    // Before 0.1.8 two files could get one name. Which is which cannot be told, so those are saved again.
+    let twice: HashSet<String> = duplicates(&m).into_keys().map(String::from).collect();
+    let entries = m.entries.into_iter().filter(|e| !twice.contains(&e.path)).map(|e| (e.path.clone(), e)).collect();
     Ok(Base { id: h.id, name, created_unix: h.created_unix, depth: h.depth, parents: h.parents, entries })
+}
+
+/// The checksums of names that are in the list more than once. Backups made before 0.1.8 can have them: two folders with
+/// the same name, or names that are not valid text.
+fn duplicates(m: &Manifest) -> HashMap<&str, HashSet<&str>> {
+    let mut seen: HashSet<&str> = HashSet::with_capacity(m.entries.len());
+    let twice: HashSet<&str> = m.entries.iter().map(|e| e.path.as_str()).filter(|p| !seen.insert(p)).collect();
+    let mut v: HashMap<&str, HashSet<&str>> = HashMap::new();
+    if !twice.is_empty() {
+        for e in m.entries.iter().filter(|e| twice.contains(e.path.as_str())) {
+            v.entry(&e.path).or_default().insert(&e.sha256);
+        }
+    }
+    v
+}
+
+/// `name`, or `name 2`, `name 3`… when it is taken.
+fn unique_name(name: String, taken: impl Fn(&str) -> bool) -> String {
+    if !taken(&name) {
+        return name;
+    }
+    (2..).map(|n| format!("{name} {n}")).find(|n| !taken(n)).unwrap_or(name)
 }
 
 pub fn backup(opts: &BackupOptions, job: &Job) -> Result<Report> {
@@ -576,10 +600,19 @@ pub fn backup(opts: &BackupOptions, job: &Job) -> Result<Report> {
     let mut links = 0usize;
     let mut total = 0u64;
     let mut open_keys: Vec<&'static str> = Vec::new();
+    // names that are not valid text lose what makes them different, so they are compared (they are rare)
+    let mut odd_names: HashSet<String> = HashSet::new();
+    let out_dir = dir_of(&opts.out);
+    let mut other_backups = 0usize;
 
     for src in &opts.sources {
         job.log(format!("Scanning {} ({})", src.label, src.path.display()));
-        let mut info = LabelInfo { name: src.label.clone(), ..Default::default() };
+        // /work/Docs and /home/me/Docs are two folders, also inside the backup
+        let label = unique_name(src.label.clone(), |n| labels.iter().any(|l| l.name == n));
+        if label != src.label {
+            job.log(format!("There is another folder called {}, so this one is called {label} in the backup", src.label));
+        }
+        let mut info = LabelInfo { name: label.clone(), ..Default::default() };
         let own_ex;
         let ex_src = if src.excludes.is_empty() {
             &ex
@@ -618,14 +651,23 @@ pub fn backup(opts: &BackupOptions, job: &Job) -> Result<Report> {
             if own_names.iter().any(|n| n == ent.file_name()) && fs::canonicalize(ent.path()).is_ok_and(|c| own_files.contains(&c)) {
                 continue;
             }
+            // Backups under other names in the same place: a copy of them in every new backup would fill the drive.
+            if ent.depth() > 0 && ent.file_name().to_str().is_some_and(crate::cleanup::is_backup) && dir_of(ent.path()) == out_dir {
+                other_backups += 1;
+                continue;
+            }
             let mut rel = ent.path().strip_prefix(&src.path)?;
             if rel.as_os_str().is_empty() {
                 rel = Path::new(ent.file_name()); // the source is a single file
             }
-            let mut name = src.label.clone();
+            let mut name = label.clone();
             for c in rel.components() {
                 name.push('/');
                 name.push_str(&c.as_os_str().to_string_lossy());
+            }
+            if rel.to_str().is_none() {
+                name = unique_name(name, |n| odd_names.contains(n));
+                odd_names.insert(name.clone());
             }
             let md = ent.metadata().ok();
             let size = md.as_ref().map(|m| m.len()).unwrap_or(0);
@@ -644,6 +686,9 @@ pub fn backup(opts: &BackupOptions, job: &Job) -> Result<Report> {
     p.set_totals(plan.len() as u64, total);
     if links > 20 {
         job.log(format!("... and {} more symbolic links", links - 20));
+    }
+    if other_backups > 0 {
+        job.log(format!("Left out {other_backups} other backup(s) in the folder this one is saved in"));
     }
     job.log(format!("Found {} ({})", count_files(plan.len() as u64), human(total)));
 
@@ -908,26 +953,32 @@ fn write_archive<W: Write>(sink: W, header: &Header, apps: Option<&crate::apps::
                 continue;
             }
         };
-        let mode = file.metadata().map(|m| unix_mode(&m)).unwrap_or(0o644);
-        let mtime = file.metadata().ok().and_then(|m| mtime_secs(m.modified()));
+        // Asked again now: hours can pass between the scan and this file, and a file that grew must not be cut off.
+        let md = file.metadata().ok();
+        let mode = md.as_ref().map(unix_mode).unwrap_or(0o644);
+        let size = md.as_ref().map_or(f.size, |m| m.len());
+        let mut mtime = md.as_ref().and_then(|m| mtime_secs(m.modified()));
         let mut hasher = Sha256::new();
         let (mut got, mut err) = (0u64, None);
         {
             let lenient = Lenient { inner: BufReader::with_capacity(256 * 1024, file), got: &mut got, err: &mut err };
-            // Exactly `size` bytes: truncated if the file grew, zero-padded if it shrank.
-            let exact = lenient.take(f.size).chain(io::repeat(0)).take(f.size);
+            // Exactly `size` bytes: truncated if the file grows meanwhile, zero-padded if it shrinks.
+            let exact = lenient.take(size).chain(io::repeat(0)).take(size);
             let data = Hashing { inner: exact, hasher: &mut hasher, progress: p };
-            tar.append_data(&mut data_header(f.size, mtime, mode), &f.name, data)?;
+            tar.append_data(&mut data_header(size, mtime, mode), &f.name, data)?;
         }
         if let Some(e) = err {
             warnings += 1;
             job.log(format!("Read error in {} ({e}); the copy in the backup is incomplete", f.path.display()));
-        } else if got < f.size {
+        } else if got < size {
             warnings += 1;
             job.log(format!("{} shrank while it was being backed up; the copy may be incomplete", f.path.display()));
         }
+        if got < size {
+            mtime = None; // without a time the next incremental backup reads it again, instead of trusting this copy
+        }
         // The name is moved, not copied: a large backup holds one name per file in memory, not two.
-        entries.push(Entry { path: f.name, size: f.size, sha256: hex::encode(hasher.finalize()), mtime, stored_in: None });
+        entries.push(Entry { path: f.name, size, sha256: hex::encode(hasher.finalize()), mtime, stored_in: None });
         p.file_done();
     }
 
@@ -1747,12 +1798,13 @@ pub fn restore(o: &RestoreOptions, job: &Job) -> Result<Report> {
 
     p.set_phase(Phase::Finalizing);
     p.set_item("Checking checksums");
+    let twice = duplicates(&manifest);
     let expected: HashMap<&str, &Entry> = manifest.entries.iter().map(|e| (e.path.as_str(), e)).collect();
     let mut bad = Vec::new();
     let mut unlisted = 0usize;
     for (name, sha) in &r.written {
         match expected.get(name.as_str()) {
-            Some(e) if e.sha256 == *sha => {}
+            Some(e) if e.sha256 == *sha || twice.get(name.as_str()).is_some_and(|s| s.contains(sha.as_str())) => {}
             Some(_) => bad.push(name.clone()),
             None => unlisted += 1,
         }
@@ -1936,11 +1988,13 @@ pub fn verify_with(archive: &Path, password: Option<&str>, bases: &[PathBuf], jo
         }
     }
     p.set_phase(Phase::Finalizing);
+    let twice = duplicates(&manifest);
+    let both: HashSet<(&str, &str)> = seen.iter().filter(|(n, _)| twice.contains_key(n.as_str())).map(|(n, s)| (n.as_str(), s.as_str())).collect();
     let got: HashMap<&str, &str> = seen.iter().map(|(n, s)| (n.as_str(), s.as_str())).collect();
     let (mut ok, mut bad, mut missing) = (0usize, 0usize, 0usize);
     for e in &manifest.entries {
         match got.get(e.path.as_str()) {
-            Some(s) if *s == e.sha256 => ok += 1,
+            Some(s) if *s == e.sha256 || both.contains(&(e.path.as_str(), e.sha256.as_str())) => ok += 1,
             Some(_) => {
                 bad += 1;
                 job.log(format!("Damaged: {}", e.path));
@@ -2014,6 +2068,37 @@ mod tests {
 
     fn job() -> Job {
         Job { tx: channel().0, cancel: Arc::new(AtomicBool::new(false)), progress: Arc::new(Progress::default()) }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn folders_and_files_whose_names_collide_are_all_restored() {
+        use std::os::unix::ffi::OsStrExt;
+        let root = std::env::temp_dir().join(format!("pb-same-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let src = |d: &str| Source { label: "Docs".into(), path: root.join(d).join("Docs"), excludes: vec![] };
+        for d in ["a", "b"] {
+            fs::create_dir_all(root.join(d).join("Docs")).unwrap();
+            fs::write(root.join(d).join("Docs/f.txt"), d.repeat(5)).unwrap();
+        }
+        let odd = |b: &[u8]| root.join("a/Docs").join(std::ffi::OsStr::from_bytes(b));
+        fs::write(odd(b"x\xff"), "ff").unwrap();
+        fs::write(odd(b"x\xfe"), "fe").unwrap();
+        let mut o = BackupOptions { sources: vec![src("a"), src("b")], out: root.join("1.tar.zst"), password: None, level: 1, excludes: vec![], apps: None, base: None };
+        backup(&o, &job()).unwrap();
+        // and once more on top of it
+        fs::write(root.join("a/Docs/new"), "new").unwrap();
+        (o.base, o.out) = (Some(o.out.clone()), root.join("2.tar.zst"));
+        backup(&o, &job()).unwrap();
+        for (n, files) in [("1.tar.zst", 4), ("2.tar.zst", 5)] {
+            verify(&root.join(n), None, &job()).unwrap();
+            let dest = root.join(format!("out-{n}"));
+            restore(&RestoreOptions { archive: root.join(n), dest: dest.clone(), standard: false, password: None, labels: None, paths: None, check_space: false, conflict: Conflict::Overwrite, save_app_list: false, bases: vec![] }, &job()).unwrap();
+            assert_eq!(fs::read_to_string(dest.join("Docs/f.txt")).unwrap(), "aaaaa");
+            assert_eq!(fs::read_to_string(dest.join("Docs 2/f.txt")).unwrap(), "bbbbb");
+            assert_eq!(WalkDir::new(&dest).into_iter().flatten().filter(|e| e.file_type().is_file()).count(), files);
+        }
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
