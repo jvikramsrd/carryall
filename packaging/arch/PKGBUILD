@@ -8,7 +8,7 @@
 # Needs base-devel and rust (makepkg installs the build dependency for you with -s).
 
 pkgname=carryall
-pkgver=0.1.7
+pkgver=0.1.8
 pkgrel=1
 pkgdesc='Carry your files and your app list between Windows and Linux: backup, restore, optional encryption'
 arch=('x86_64')
