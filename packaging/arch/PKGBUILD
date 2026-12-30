@@ -15,7 +15,7 @@ arch=('x86_64')
 url='https://github.com/jvikramsrd/carryall'
 license=('GPL-3.0-or-later')
 # The window toolkit loads these at run time; they are small and already present on any graphical Arch system.
-depends=('glibc' 'gcc-libs' 'libxkbcommon' 'wayland' 'libglvnd')
+depends=('glibc' 'libgcc' 'libxkbcommon' 'wayland' 'libglvnd')
 makedepends=('cargo')
 optdepends=(
   'xdg-desktop-portal: file and folder dialogs'
