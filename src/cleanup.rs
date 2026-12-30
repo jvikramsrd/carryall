@@ -29,7 +29,7 @@ impl Plan {
 }
 
 /// `<name>-20261220T174200Z.tar.zst[.enc]` (automatic) or `<name>-20261220-174200.tar.zst[.enc]` (made in the app).
-fn belongs(file: &str, name: &str) -> bool {
+pub(crate) fn belongs(file: &str, name: &str) -> bool {
     let Some(stem) = file.strip_suffix(".enc").unwrap_or(file).strip_suffix(".tar.zst") else { return false };
     let Some(stamp) = stem.strip_prefix(name).and_then(|r| r.strip_prefix('-')) else { return false };
     crate::auto::parse_stamp(stamp).is_some() || (stamp.len() == 15 && stamp.as_bytes()[8] == b'-' && stamp.bytes().enumerate().all(|(i, b)| i == 8 || b.is_ascii_digit()))
@@ -59,9 +59,11 @@ pub fn plan(dir: &Path, name: &str, keep: usize, password: Option<&str>) -> Resu
     }
     struct Found {
         old: Old,
+        file_name: String,
         ours: bool,
         id: String,
-        parents: Vec<String>,
+        depth: u32,
+        parents: Vec<(String, String)>, // (id, expected file name)
     }
     let mut found: Vec<Found> = Vec::new();
     let mut unreadable_foreign = false;
@@ -72,18 +74,31 @@ pub fn plan(dir: &Path, name: &str, keep: usize, password: Option<&str>) -> Resu
             continue;
         }
         let (path, ours) = (e.path(), belongs(&file, name));
-        match core::read_header(&path, password) {
-            Ok(h) => found.push(Found { old: Old { bytes: e.metadata()?.len(), created_unix: h.created_unix, path }, ours, id: h.id, parents: h.parents.into_iter().map(|p| p.id).collect() }),
+        let enc = core::is_encrypted(&path);
+        match core::read_header(&path, if enc { password } else { None }) {
+            Ok(h) => found.push(Found {
+                old: Old { bytes: e.metadata()?.len(), created_unix: h.created_unix, path },
+                file_name: file,
+                ours,
+                id: h.id,
+                depth: h.depth,
+                parents: h.parents.into_iter().map(|p| (p.id, p.name)).collect(),
+            }),
             Err(e) if ours => bail!("{file} could not be read, so it is not known which backups it needs. Nothing was deleted. ({e:#})"),
-            Err(_) => unreadable_foreign |= core::is_encrypted(&path),
+            Err(_) => unreadable_foreign |= enc,
         }
     }
     // An encrypted backup could build on an unencrypted one before version 0.1.4, and this one cannot be asked.
     if unreadable_foreign && found.iter().any(|f| f.ours && !core::is_encrypted(&f.old.path)) {
         bail!("There is another backup in this folder that could not be read, and it may need one of these. Nothing was deleted.");
     }
-    // join everything that is linked through "needs" into one set
-    let ids: HashMap<&str, usize> = found.iter().enumerate().filter(|(_, f)| !f.id.is_empty()).map(|(i, f)| (f.id.as_str(), i)).collect();
+    // join everything that is linked through "needs" into one set (preserve all indices per id for copies)
+    let mut ids: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (i, f) in found.iter().enumerate() {
+        if !f.id.is_empty() {
+            ids.entry(f.id.as_str()).or_default().push(i);
+        }
+    }
     let mut set: Vec<usize> = (0..found.len()).collect();
     fn root(set: &mut [usize], mut i: usize) -> usize {
         while set[i] != i {
@@ -93,10 +108,12 @@ pub fn plan(dir: &Path, name: &str, keep: usize, password: Option<&str>) -> Resu
         i
     }
     for (i, f) in found.iter().enumerate() {
-        for p in &f.parents {
-            if let Some(&j) = ids.get(p.as_str()) {
-                let (a, b) = (root(&mut set, i), root(&mut set, j));
-                set[a] = b;
+        for (pid, _) in &f.parents {
+            if let Some(matches) = ids.get(pid.as_str()) {
+                for &j in matches {
+                    let (a, b) = (root(&mut set, i), root(&mut set, j));
+                    set[a] = b;
+                }
             }
         }
     }
@@ -111,7 +128,8 @@ pub fn plan(dir: &Path, name: &str, keep: usize, password: Option<&str>) -> Resu
         let g = groups.entry(root(&mut set, i)).or_insert(Group { newest: 0, foreign: false, whole: true, files: Vec::new() });
         g.newest = g.newest.max(f.old.created_unix);
         g.foreign |= !f.ours;
-        g.whole &= f.parents.iter().all(|p| ids.contains_key(p.as_str()));
+        // Restore looks up each parent by BOTH its expected file name and its id.
+        g.whole &= f.parents.iter().all(|(pid, pname)| ids.get(pid.as_str()).is_some_and(|ms| ms.iter().any(|&j| found[j].file_name == *pname)));
         g.files.push(i);
     }
     let mut groups: Vec<Group> = groups.into_values().filter(|g| g.files.iter().any(|&i| found[i].ours)).collect();
@@ -128,8 +146,13 @@ pub fn plan(dir: &Path, name: &str, keep: usize, password: Option<&str>) -> Resu
             p.delete.extend(g.files.iter().map(|&i| found[i].old.clone()));
         }
     }
-    let depth: HashMap<&Path, usize> = found.iter().map(|f| (f.old.path.as_path(), f.parents.len())).collect();
-    p.delete.sort_by_key(|o| (std::cmp::Reverse(depth.get(o.path.as_path()).copied().unwrap_or(0)), std::cmp::Reverse(o.created_unix)));
+    // Always delete children before the parents they depend on: `depth` strictly increases along every chain,
+    // even when intermediate parents were pruned from `parents`.
+    let order: HashMap<&Path, (u32, usize)> = found.iter().map(|f| (f.old.path.as_path(), (f.depth, f.parents.len()))).collect();
+    p.delete.sort_by_key(|o| {
+        let (d, plen) = order.get(o.path.as_path()).copied().unwrap_or((0, 0));
+        (std::cmp::Reverse(d), std::cmp::Reverse(plen), std::cmp::Reverse(o.created_unix))
+    });
     Ok(p)
 }
 
@@ -213,6 +236,43 @@ mod tests {
         assert!(run(&p).unwrap() > 0);
         assert!(f(3).exists() && f(5).exists() && !f(1).exists() && !f(2).exists());
         assert!(dir.join("pc-notes.tar.zst").exists() && dir.join("holiday.zip").exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn deletion_order_removes_child_before_parent_even_when_older_parents_were_pruned() {
+        let root = std::env::temp_dir().join(format!("pb-clean-order-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (src, dir) = (root.join("Docs"), root.join("bk"));
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(&dir).unwrap();
+        let f = |n: u32| dir.join(format!("pc-2026010{n}T000000Z.tar.zst"));
+        let set_old = |p: &Path| {
+            let file = fs::OpenOptions::new().write(true).open(p).unwrap();
+            file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000)).unwrap();
+        };
+        // full holds a.txt; inc1 adds b.txt; inc2 adds c.txt (parents=[full, inc1], len=2);
+        // inc3 deletes a.txt & b.txt and adds d.txt (only references inc2 -> parents=[inc2], len=1!)
+        fs::write(src.join("a.txt"), b"1").unwrap();
+        set_old(&src.join("a.txt"));
+        make(&src, &f(1), None, None);
+        fs::write(src.join("b.txt"), b"2").unwrap();
+        set_old(&src.join("b.txt"));
+        make(&src, &f(2), None, Some(&f(1)));
+        fs::write(src.join("c.txt"), b"3").unwrap();
+        set_old(&src.join("c.txt"));
+        make(&src, &f(3), None, Some(&f(2)));
+        fs::remove_file(src.join("a.txt")).unwrap();
+        fs::remove_file(src.join("b.txt")).unwrap();
+        fs::write(src.join("d.txt"), b"4").unwrap();
+        set_old(&src.join("d.txt"));
+        make(&src, &f(4), None, Some(&f(3)));
+        // newer full set so the old 4-file set gets scheduled for deletion
+        make(&src, &f(5), None, None);
+        let p = plan(&dir, "pc", 1, None).unwrap();
+        let del: Vec<String> = p.delete.iter().map(|o| o.path.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        let pos = |n: &str| del.iter().position(|x| x.contains(n)).unwrap();
+        assert!(pos("0104") < pos("0103") && pos("0103") < pos("0102") && pos("0102") < pos("0101"), "child must be deleted before parent: {del:?}");
         let _ = fs::remove_dir_all(&root);
     }
 }

@@ -49,11 +49,10 @@ impl App {
         // Pages with more to show get a taller window so nothing important is below the fold.
         let mut size = egui::vec2(1100.0, match stage { 0 | 8 => 960.0, 1 => 1560.0, 13 => 1180.0, 3 => 1320.0, 4 | 5 => 980.0, 7 => 1760.0, 9 => 1100.0, 10 => 1000.0, 12 => 900.0, _ => 740.0 });
         // CARRYALL_SCREENSHOT_SIZE=640x800 renders every screen at another size, to check narrow (tiled) windows.
-        if let Some((w, h)) = std::env::var("CARRYALL_SCREENSHOT_SIZE").ok().and_then(|v| v.split_once('x').map(|(w, h)| (w.to_string(), h.to_string()))) {
-            if let (Ok(w), Ok(h)) = (w.trim().parse::<f32>(), h.trim().parse::<f32>()) {
+        if let Some((w, h)) = std::env::var("CARRYALL_SCREENSHOT_SIZE").ok().and_then(|v| v.split_once('x').map(|(w, h)| (w.to_string(), h.to_string())))
+            && let (Ok(w), Ok(h)) = (w.trim().parse::<f32>(), h.trim().parse::<f32>()) {
                 size = egui::vec2(w.clamp(300.0, 4000.0), h.clamp(300.0, 4000.0));
             }
-        }
         // CARRYALL_SCREENSHOT_TEXT=145 renders every screen with larger text, as chosen in Settings.
         if let Some(t) = std::env::var("CARRYALL_SCREENSHOT_TEXT").ok().and_then(|v| v.trim().parse().ok()) {
             self.settings.text_scale = t;
@@ -177,7 +176,7 @@ impl App {
             6 => self.go(ctx, Page::History),
             10 | 11 => {
                 let files = [("Documents/Budget 2026.xlsx", 48_200u64), ("Documents/Letters/Landlord.docx", 22_100), ("Documents/Letters/Bank.docx", 19_400), ("Documents/Thesis/Chapter 1.docx", 310_000), ("Documents/Thesis/Chapter 2.docx", 284_000), ("Documents/Thesis/Figures/plot.png", 1_840_000), ("Documents/Passport scan.pdf", 2_300_000), ("Documents/Recipes.txt", 8_100), ("Pictures/Holiday/IMG_2041.jpg", 4_100_000)];
-                let entries: Vec<crate::core::Entry> = files.iter().map(|(p, s)| crate::core::Entry { path: p.to_string(), size: *s, sha256: String::new(), mtime: None, stored_in: None }).collect();
+                let entries: Vec<crate::core::Entry> = files.iter().map(|(p, s)| crate::core::Entry { path: p.to_string(), size: *s, sha256: String::new(), mtime: None, mtime_nsec: None, stored_in: None }).collect();
                 let m = crate::core::Manifest { version: 2, created_unix: now, source_os: "windows".into(), hostname: "work-laptop".into(), user: "alex".into(), entries };
                 self.demo_stage(ctx, 3);
                 self.restore.demo_files(&m);

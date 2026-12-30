@@ -19,7 +19,7 @@ pub fn valid(dest: &str) -> bool {
         && !name.starts_with(['-', ' '])
         && name.chars().all(|c| c.is_alphanumeric() || "_-.+@ ".contains(c))
         && !path.chars().any(char::is_control)
-        && !path.split('/').any(|p| p == "..")
+        && !path.split(['/', '\\']).any(|p| p == "..")
 }
 
 fn check(dest: &str) -> Result<()> {
@@ -227,7 +227,7 @@ mod tests {
         for ok in ["nas:backups/laptop", "my drive:", "b2:bucket", "s3-eu:a b/c"] {
             assert!(valid(ok), "{ok}");
         }
-        for bad in ["", "folder", "C:\\backups", "D:", ":sftp,host=x:dir", "nas,user=x:dir", "-v:x", "nas:../x", "nas:a\nb", "/tmp:x"] {
+        for bad in ["", "folder", "C:\\backups", "D:", ":sftp,host=x:dir", "nas,user=x:dir", "-v:x", "nas:../x", "nas:..\\x", "nas:a\\..\\b", "nas:a\nb", "/tmp:x"] {
             assert!(!valid(bad), "{bad:?}");
         }
         assert_eq!(join("nas:", "a"), "nas:a");

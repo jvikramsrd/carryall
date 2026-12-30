@@ -149,7 +149,7 @@ fn choices_for(e: &Entry, target: &Target, is_alt: bool) -> Vec<Choice> {
         .managers
         .iter()
         .filter_map(|m| {
-            let p = e.pkgs.get(m)?;
+            let p = e.pkgs.get(m).or_else(|| (m == "yum").then(|| e.pkgs.get("dnf")).flatten())?;
             Some(Choice {
                 manager: m.clone(),
                 candidates: p.candidates(),
@@ -332,7 +332,9 @@ pub fn summary(items: &[PlanItem]) -> (usize, usize, usize, usize) {
 // ---------------------------------------------------------------------------
 
 fn any_out(program: &str, args: &[&str], secs: u64) -> Option<String> {
-    shell::run(program, args, std::time::Duration::from_secs(secs)).map(|o| o.stdout)
+    // A command that exited non-zero with empty stdout failed to query the repo (offline, locked, missing DB):
+    // treat that as "could not tell" (None) rather than marking every package missing.
+    shell::run(program, args, std::time::Duration::from_secs(secs)).filter(|o| o.ok || !o.stdout.trim().is_empty()).map(|o| o.stdout)
 }
 
 fn found(program: &str, args: &[&str], secs: u64) -> Option<bool> {
@@ -368,11 +370,10 @@ pub fn check_manager(manager: &str, pkgs: &[String]) -> HashMap<String, bool> {
                 for l in text.lines() {
                     if !l.starts_with(' ') && l.ends_with(':') {
                         cur = Some(l.trim_end_matches(':'));
-                    } else if let (Some(c), Some(v)) = (cur, l.trim().strip_prefix("Candidate:")) {
-                        if v.trim() != "(none)" && !is_snap_wrapper(v.trim()) {
+                    } else if let (Some(c), Some(v)) = (cur, l.trim().strip_prefix("Candidate:"))
+                        && v.trim() != "(none)" && !is_snap_wrapper(v.trim()) {
                             ok.insert(c);
                         }
-                    }
                 }
                 for n in &names {
                     res.insert(n.to_string(), ok.contains(n));
@@ -433,11 +434,10 @@ pub fn check_manager(manager: &str, pkgs: &[String]) -> HashMap<String, bool> {
                 for n in &names {
                     if res.get(*n) == Some(&false) {
                         let args = ["--non-interactive", "--quiet", "search", "--provides", "--match-exact", "--type", "package", *n];
-                        if let Some(t) = any_out("zypper", &args, 60) {
-                            if t.lines().filter(|l| l.contains('|')).filter_map(|l| l.split('|').nth(1)).any(|c| !c.trim().is_empty() && c.trim() != "Name") {
+                        if let Some(t) = any_out("zypper", &args, 60)
+                            && t.lines().filter(|l| l.contains('|')).filter_map(|l| l.split('|').nth(1)).any(|c| !c.trim().is_empty() && c.trim() != "Name") {
                                 res.insert(n.to_string(), true);
                             }
-                        }
                     }
                 }
             }
@@ -522,6 +522,13 @@ pub fn check_manager(manager: &str, pkgs: &[String]) -> HashMap<String, bool> {
                 }
             }
         }
+        "scoop" => {
+            for n in &names {
+                if let Some(f) = found("scoop", &["info", n], 60) {
+                    res.insert(n.to_string(), f);
+                }
+            }
+        }
         _ => {}
     }
     res
@@ -555,7 +562,7 @@ pub fn apply_availability(items: &mut [PlanItem], results: &HashMap<(String, Str
     for it in items.iter_mut() {
         for c in &mut it.choices {
             let verdicts: Vec<Option<bool>> = c.candidates.iter().map(|p| results.get(&(c.manager.clone(), base_name(p).to_string())).copied()).collect();
-            if verdicts.iter().any(|v| *v == Some(true)) {
+            if verdicts.contains(&Some(true)) {
                 // put the first available candidate first
                 let idx = verdicts.iter().position(|v| *v == Some(true)).unwrap_or(0);
                 c.candidates.swap(0, idx);
@@ -679,8 +686,17 @@ fn script_notes(items: &[PlanItem], opts: &ScriptOpts, comment: &str) -> String 
 pub fn is_safe_pkg(p: &str) -> bool {
     let mut parts = p.split(' ');
     let name = parts.next().unwrap_or("");
-    let flag_ok = parts.all(|f| f == "--classic");
-    !name.is_empty() && !name.starts_with('-') && flag_ok && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | ':' | '@' | '/' | '-'))
+    let flag = parts.next();
+    let flag_ok = flag.is_none_or(|f| f == "--classic") && parts.next().is_none();
+    !name.is_empty()
+        && !name.starts_with(['-', '@'])
+        && flag_ok
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | ':' | '@' | '/' | '-'))
+}
+
+/// Manager-aware package check: `--classic` is only valid for Snap.
+pub fn is_safe_pkg_for(manager: &str, p: &str) -> bool {
+    is_safe_pkg(p) && (manager == "snap" || !p.contains(' '))
 }
 
 fn comment_safe(s: &str) -> String {
@@ -700,7 +716,7 @@ fn selected<'a>(items: &'a [PlanItem]) -> Vec<Install<'a>> {
         .filter(|i| i.include)
         .filter_map(|i| {
             let c = i.chosen()?;
-            if !c.candidates.iter().all(|p| is_safe_pkg(p)) || !seen.insert((c.manager.clone(), c.pkg().to_string())) {
+            if !c.candidates.iter().all(|p| is_safe_pkg_for(&c.manager, p)) || !seen.insert((c.manager.clone(), c.pkg().to_string())) {
                 return None;
             }
             let for_name = if c.guess {
@@ -754,12 +770,13 @@ fn sh_install(manager: &str, pkg: &str, dry: bool) -> String {
 }
 
 fn sh_refresh(manager: &str, dry_run: bool) -> Option<&'static str> {
+    if dry_run {
+        return None;
+    }
     Some(match manager {
         "apt" => "$SUDO apt-get update",
         // Arch does not support installing after only refreshing the package database (a partial
-        // upgrade can break the system), so the supported refresh is a full update. A dry run must
-        // not change anything, so it skips the refresh and uses the database as it is.
-        "pacman" if dry_run => return None,
+        // upgrade can break the system), so the supported refresh is a full update.
         "pacman" => "# Arch only supports installing packages on an up-to-date system, so update it first (use --no-refresh to skip)\n$SUDO pacman -Syu --noconfirm",
         "zypper" => "$SUDO zypper --non-interactive refresh",
         "apk" => "$SUDO apk update",
@@ -771,8 +788,9 @@ fn sh_refresh(manager: &str, dry_run: bool) -> Option<&'static str> {
 /// Shell test: does the repository know package $1?
 fn sh_exists(manager: &str) -> Option<&'static str> {
     Some(match manager {
-        "apt" => "apt-cache policy \"$1\" 2>/dev/null | grep -q 'Candidate: [^(]'",
-        "dnf" | "yum" => "dnf -q repoquery \"$1\" 2>/dev/null | grep -q .",
+        "apt" => "apt-cache policy \"$1\" 2>/dev/null | awk '/Candidate:/ { exit ($2 == \"(none)\" || $2 ~ /1snap/) }'",
+        "dnf" => "dnf -q repoquery \"$1\" 2>/dev/null | grep -q .",
+        "yum" => "yum -q repoquery \"$1\" 2>/dev/null | grep -q .",
         "pacman" => "pacman -Si \"$1\" >/dev/null 2>&1",
         "aur" => "\"$AUR\" -Si \"$1\" >/dev/null 2>&1",
         "zypper" => "zypper --non-interactive --quiet search --match-exact -t package \"$1\" 2>/dev/null | grep -q '|'",
@@ -788,7 +806,7 @@ fn script_sh(items: &[PlanItem], target: &Target, opts: &ScriptOpts) -> String {
     s.push_str("#!/bin/sh\n# Generated by Carryall. Review it, then run:  sh install-apps.sh\n");
     let _ = writeln!(s, "# Target: {}", comment_safe(&target.label));
     s.push_str(&script_notes(items, opts, "#"));
-    s.push_str("set -u\nSUDO=\"\"\nif [ \"$(id -u)\" -ne 0 ]; then\n  if command -v sudo >/dev/null 2>&1; then SUDO=\"sudo\"; elif command -v doas >/dev/null 2>&1; then SUDO=\"doas\"; fi\nfi\n");
+    s.push_str("set -u\nexport LC_MESSAGES=C LANGUAGE=C\nSUDO=\"\"\nif [ \"$(id -u)\" -ne 0 ]; then\n  if command -v sudo >/dev/null 2>&1; then SUDO=\"sudo\"; elif command -v doas >/dev/null 2>&1; then SUDO=\"doas\"; fi\nfi\n");
     if target.managers.iter().any(|m| m == "apt") {
         s.push_str("export DEBIAN_FRONTEND=noninteractive\n");
     }
@@ -812,7 +830,8 @@ fn script_sh(items: &[PlanItem], target: &Target, opts: &ScriptOpts) -> String {
             "flatpak" => {
                 let boot = match native.as_str() {
                     "apt" => "$SUDO apt-get install -y flatpak",
-                    "dnf" | "yum" => "$SUDO dnf install -y flatpak",
+                    "dnf" => "$SUDO dnf install -y flatpak",
+                    "yum" => "$SUDO yum install -y flatpak",
                     "pacman" => "$SUDO pacman -S --needed --noconfirm flatpak",
                     "zypper" => "$SUDO zypper --non-interactive install flatpak",
                     "apk" => "$SUDO apk add flatpak",
@@ -822,12 +841,9 @@ fn script_sh(items: &[PlanItem], target: &Target, opts: &ScriptOpts) -> String {
                 };
                 if opts.dry_run {
                     s.push_str("command -v flatpak >/dev/null 2>&1 || { echo 'flatpak is not installed'; }\n");
+                    s.push_str("command -v flatpak >/dev/null 2>&1 && { flatpak remotes --columns=name 2>/dev/null | grep -qx flathub || echo 'Dry run: the flathub remote would be added first'; }\n");
                 } else {
                     let _ = writeln!(s, "command -v flatpak >/dev/null 2>&1 || {boot}");
-                }
-                if opts.dry_run {
-                    s.push_str("command -v flatpak >/dev/null 2>&1 && flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo\n");
-                } else {
                     s.push_str("flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo\n");
                 }
             }
@@ -838,24 +854,38 @@ fn script_sh(items: &[PlanItem], target: &Target, opts: &ScriptOpts) -> String {
                 if opts.dry_run {
                     s.push_str("    echo 'Dry run: the EPEL repository would be enabled first, so apps that only EPEL provides may be reported as failed';;\n");
                 } else {
-                    s.push_str("    if ! rpm -q --whatprovides epel-release >/dev/null 2>&1; then\n      echo '==> Enabling the EPEL repository'; $SUDO dnf install -y epel-release\n      # EPEL needs the CodeReady Builder repository; Oracle Linux has its own name for it\n      if command -v crb >/dev/null 2>&1; then $SUDO crb enable\n      elif [ \"$(. /etc/os-release; echo \"$ID\")\" = ol ]; then $SUDO dnf install -y dnf-plugins-core; $SUDO dnf config-manager --set-enabled \"ol$(rpm -E %rhel)_codeready_builder\"; fi\n    fi;;\n");
+                    let _ = writeln!(
+                        s,
+                        "    if ! rpm -q --whatprovides epel-release >/dev/null 2>&1; then\n      echo '==> Enabling the EPEL repository'; $SUDO {m} install -y epel-release\n      # EPEL needs the CodeReady Builder repository; Oracle Linux has its own name for it\n      if command -v crb >/dev/null 2>&1; then $SUDO crb enable\n      elif [ \"$(. /etc/os-release; echo \"$ID\")\" = ol ]; then $SUDO {m} install -y dnf-plugins-core; $SUDO {m} config-manager --set-enabled \"ol$(rpm -E %rhel)_codeready_builder\"; fi\n    fi;;"
+                    );
                 }
                 s.push_str("esac\n");
             }
             "aur" => {
+                let n = list.len();
                 s.push_str("# AUR packages are built on this machine from recipes (PKGBUILDs) written by volunteers and not reviewed by Arch.\n# Read a recipe first if you want to:  yay -G <package>   (or: paru -G <package>)\n");
                 s.push_str("AUR=\"$(command -v yay || command -v paru || true)\"\n");
-                s.push_str("if [ -z \"$AUR\" ]; then echo 'No AUR helper (yay or paru) is installed; skipping AUR packages'; SKIPAUR=1\nelif [ \"$(id -u)\" -eq 0 ]; then echo 'AUR packages cannot be built as root. Run this script as your normal user to install them; skipping AUR packages'; SKIPAUR=1\nfi\n");
+                let _ = writeln!(s, "if [ -z \"$AUR\" ]; then echo 'No AUR helper (yay or paru) is installed; skipping AUR packages'; SKIPAUR=1; SKIP=$((SKIP+{n}))");
+                let _ = writeln!(s, "elif [ \"$(id -u)\" -eq 0 ]; then echo 'AUR packages cannot be built as root. Run this script as your normal user to install them; skipping AUR packages'; SKIPAUR=1; SKIP=$((SKIP+{n}))\nfi");
             }
-            "snap" => s.push_str("command -v snap >/dev/null 2>&1 || { echo 'snapd is not installed; skipping Snap packages'; SKIPSNAP=1; }\n"),
-            "brew" => s.push_str("command -v brew >/dev/null 2>&1 || { echo 'Homebrew is not installed; skipping'; SKIPBREW=1; }\n"),
-            "nix" => s.push_str("# On NixOS you may prefer to add these to environment.systemPackages instead of installing them into your profile.\n# Some apps (Discord, Steam, Visual Studio Code...) are proprietary (\"unfree\") in nixpkgs; this allows them for this script only.\nexport NIXPKGS_ALLOW_UNFREE=1\nnix-instantiate --find-file nixpkgs >/dev/null 2>&1 || { echo 'nixpkgs was not found in NIX_PATH (no channel set up?); skipping Nix packages'; SKIPNIX=1; }\n"),
+            "snap" => {
+                let n = list.len();
+                let _ = writeln!(s, "command -v snap >/dev/null 2>&1 || {{ echo 'snapd is not installed; skipping Snap packages'; SKIPSNAP=1; SKIP=$((SKIP+{n})); }}");
+            }
+            "brew" => {
+                let n = list.len();
+                let _ = writeln!(s, "command -v brew >/dev/null 2>&1 || {{ echo 'Homebrew is not installed; skipping'; SKIPBREW=1; SKIP=$((SKIP+{n})); }}");
+            }
+            "nix" => {
+                let n = list.len();
+                s.push_str("# On NixOS you may prefer to add these to environment.systemPackages instead of installing them into your profile.\n# Some apps (Discord, Steam, Visual Studio Code...) are proprietary (\"unfree\") in nixpkgs; this allows them for this script only.\nexport NIXPKGS_ALLOW_UNFREE=1\n");
+                let _ = writeln!(s, "nix-instantiate --find-file nixpkgs >/dev/null 2>&1 || {{ echo 'nixpkgs was not found in NIX_PATH (no channel set up?); skipping Nix packages'; SKIPNIX=1; SKIP=$((SKIP+{n})); }}");
+            }
             _ => {
-                if opts.refresh {
-                    if let Some(r) = sh_refresh(m, opts.dry_run) {
+                if opts.refresh
+                    && let Some(r) = sh_refresh(m, opts.dry_run) {
                         let _ = writeln!(s, "{r}");
                     }
-                }
             }
         }
         for i in list {
@@ -873,8 +903,13 @@ fn script_sh(items: &[PlanItem], target: &Target, opts: &ScriptOpts) -> String {
                 // Several possible package names (distros differ): pick the first the repo knows.
                 let test = sh_exists(m).unwrap_or("false");
                 let words = cands.join(" ");
-                let _ = writeln!(s, "PKG=\"\"; for c in {words}; do set -- \"$c\"; if {test}; then PKG=\"$c\"; break; fi; done");
-                let _ = writeln!(s, "if [ -n \"$PKG\" ]; then {call} '{label}' {}; else echo \"==> {label}: not found in repositories\"; SKIP=$((SKIP+1)); fi", sh_install(m, "$PKG", opts.dry_run));
+                let install = sh_install(m, "$PKG", opts.dry_run);
+                if skip.is_empty() {
+                    let _ = writeln!(s, "PKG=\"\"; for c in {words}; do set -- \"$c\"; if {test}; then PKG=\"$c\"; break; fi; done");
+                    let _ = writeln!(s, "if [ -n \"$PKG\" ]; then {call} '{label}' {install}; else echo \"==> {label}: not found in repositories\"; SKIP=$((SKIP+1)); fi");
+                } else {
+                    let _ = writeln!(s, "{skip}{{ PKG=\"\"; for c in {words}; do set -- \"$c\"; if {test}; then PKG=\"$c\"; break; fi; done; if [ -n \"$PKG\" ]; then {call} '{label}' {install}; else echo \"==> {label}: not found in repositories\"; SKIP=$((SKIP+1)); fi; }}");
+                }
             } else {
                 let _ = writeln!(s, "{skip}{call} '{label}' {}", sh_install(m, i.choice.pkg(), opts.dry_run));
             }
@@ -915,11 +950,15 @@ fn script_ps1(items: &[PlanItem], target: &Target, opts: &ScriptOpts) -> String 
                 "choco" if dry => ("choco", format!("choco install {pkg} --noop")),
                 "choco" => ("choco", format!("choco install {pkg} -y")),
                 "scoop" => {
-                    if let Some((bucket, _)) = pkg.split_once('/') {
-                        if !buckets.iter().any(|b| b == bucket) {
-                            buckets.push(bucket.to_string());
-                            let _ = writeln!(s, "if (Get-Command scoop -ErrorAction SilentlyContinue) {{ scoop bucket add {bucket} 2>&1 | Out-Null }}");
-                        }
+                    if !dry
+                        && let Some((bucket, _)) = pkg.split_once('/')
+                        && !buckets.iter().any(|b| b == bucket)
+                    {
+                        buckets.push(bucket.to_string());
+                        let _ = writeln!(
+                            s,
+                            "if (Get-Command scoop -ErrorAction SilentlyContinue) {{ $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'; try {{ scoop bucket add {bucket} 2>&1 | Out-Null }} catch {{}} finally {{ $ErrorActionPreference = $prev }} }}"
+                        );
                     }
                     ("scoop", if dry { format!("scoop info {pkg} | Out-Null") } else { format!("scoop install {pkg}") })
                 }
@@ -1122,7 +1161,9 @@ pub fn report_markdown(inv: &Inventory, target: &Target, items: &[PlanItem]) -> 
     let (same, alt, na, unk) = summary(items);
     let mut s = String::new();
     let _ = writeln!(s, "# App migration plan\n");
-    let _ = writeln!(s, "From **{}** ({}) to **{}**\n", if inv.distro.is_empty() { &inv.os } else { &inv.distro }, inv.hostname, target.label);
+    let from = md_clean(if inv.distro.is_empty() { &inv.os } else { &inv.distro });
+    let host = md_clean(&inv.hostname);
+    let _ = writeln!(s, "From **{from}** ({host}) to **{}**\n", md_clean(&target.label));
     let _ = writeln!(s, "{same} available as-is, {alt} replaced by an alternative, {na} not available, {unk} not recognised.\n");
     for it in items {
         let mark = if it.include { "x" } else { " " };
@@ -1219,7 +1260,6 @@ mod tests {
         let st = items.iter().find(|i| i.name == "Some Tool").unwrap();
         assert!(st.chosen().is_none() || st.chosen().unwrap().available != Some(false));
         // ticking it adds a clearly worded line to the script, and the report says it is a guess
-        let mut items = items;
         items.iter_mut().find(|i| i.name == "htop").unwrap().include = true;
         let sh = script(&items, &t, &ScriptOpts::default());
         assert!(sh.contains("dnf install -y htop") && sh.contains("not checked to be the same program"), "{sh}");
@@ -1482,7 +1522,59 @@ mod tests {
         assert!(!is_safe_pkg("vim; reboot"));
         assert!(!is_safe_pkg("a $(b)"));
         assert!(!is_safe_pkg("x --evil"));
+        assert!(!is_safe_pkg("@splat"));
         assert!(!is_safe_pkg(""));
+    }
+
+    #[test]
+    fn scripts_force_c_locale_keep_dry_run_read_only_and_handle_yum_and_scoop() {
+        // Non-English Linux systems need LC_MESSAGES=C in generated scripts.
+        let apt = preset_target("apt").unwrap();
+        let items = build_plan(&windows_inv(), &apt, None);
+        let sh = script(&items, &apt, &ScriptOpts::default());
+        assert!(sh.contains("export LC_MESSAGES=C LANGUAGE=C"), "missing locale export:\n{sh}");
+        assert!(sh.contains("1snap"), "apt multi-candidate check must ignore Ubuntu 1snap wrappers:\n{sh}");
+
+        // Dry runs must not mutate repos or refresh indexes.
+        for key in ["apt", "zypper", "apk", "xbps", "flatpak"] {
+            let t = preset_target(key).unwrap();
+            let items = build_plan(&windows_inv(), &t, None);
+            let dry = script(&items, &t, &ScriptOpts { dry_run: true, refresh: true, ..Default::default() });
+            assert!(!dry.contains("apt-get update"), "apt dry-run updated index:\n{dry}");
+            assert!(!dry.contains("zypper --non-interactive refresh"), "zypper dry-run refreshed:\n{dry}");
+            assert!(!dry.contains("apk update"), "apk dry-run updated:\n{dry}");
+            assert!(!dry.contains("xbps-install -S\n"), "xbps dry-run synced:\n{dry}");
+            assert!(!dry.contains("flatpak remote-add"), "flatpak dry-run modified remotes:\n{dry}");
+        }
+
+        // Skipped AUR/Snap/Nix steps increment SKIP so the summary is accurate.
+        let om = preset_target("omarchy").unwrap();
+        let om_items = build_plan(&inv("windows", &[("Spotify", "Spotify.Spotify", "winget")]), &om, None);
+        let om_sh = script(&om_items, &om, &ScriptOpts::default());
+        assert!(om_sh.contains("SKIP=$((SKIP+1))"), "skipped steps must increment SKIP:\n{om_sh}");
+
+        // PowerShell scoop bucket add must be skipped in dry-run and guarded with try/catch otherwise.
+        let scoop_target = parse_target("scoop").unwrap();
+        let scoop_items = build_plan(&inv("linux", &[("firefox", "firefox", "apt")]), &scoop_target, None);
+        let ps_dry = script(&scoop_items, &scoop_target, &ScriptOpts { dry_run: true, refresh: true, ..Default::default() });
+        assert!(!ps_dry.contains("scoop bucket add"), "scoop dry-run mutated buckets:\n{ps_dry}");
+        let ps_real = script(&scoop_items, &scoop_target, &ScriptOpts::default());
+        assert!(ps_real.contains("try {") && ps_real.contains("scoop bucket add"), "scoop bucket add must be guarded against $ErrorActionPreference=Stop:\n{ps_real}");
+
+        // yum target falls back to dnf packages and invokes yum, not hardcoded dnf.
+        let yum = parse_target("yum").unwrap();
+        let yum_items = build_plan(&windows_inv(), &yum, None);
+        assert!(yum_items.iter().any(|i| i.kind == Kind::Same && i.chosen().is_some_and(|c| c.manager == "yum")), "yum should resolve dnf catalog packages");
+        let yum_sh = script(&yum_items, &yum, &ScriptOpts::default());
+        assert!(yum_sh.contains("yum install -y"), "yum script should call yum:\n{yum_sh}");
+        assert!(!yum_sh.contains("dnf -q repoquery"), "yum script must not hardcode dnf:\n{yum_sh}");
+
+        // report_markdown must sanitize untrusted distro & hostname.
+        let mut hostile = windows_inv();
+        hostile.hostname = "evil\x1b]0;pwn\x07`x`".into();
+        hostile.distro = "Linux\n# Injected".into();
+        let rep = report_markdown(&hostile, &apt, &items);
+        assert!(!rep.contains('\x1b') && !rep.contains("# Injected"), "report_markdown did not sanitize header:\n{rep}");
     }
 
     #[test]

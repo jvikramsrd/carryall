@@ -67,6 +67,13 @@ pub fn restore_dir(label: &str) -> Option<PathBuf> {
     if i.file { p.parent().map(Path::to_path_buf) } else { Some(p) }
 }
 
+/// For single-file items (stored in `$HOME` or `~/.config/...`), the exact file name allowed in the real place.
+pub fn expected_file(label: &str) -> Option<&'static str> {
+    let i = ITEMS.iter().find(|i| i.label == label && i.file)?;
+    let (_, rel) = if cfg!(windows) { i.windows } else { i.linux };
+    rel.rsplit('/').next()
+}
+
 /// The label of the item `path` is, or is inside of. Used when only a path is known (command line, schedules).
 pub fn label_of(path: &Path) -> Option<&'static str> {
     let full = |p: &Path| std::fs::canonicalize(p).or_else(|_| std::path::absolute(p)).ok();

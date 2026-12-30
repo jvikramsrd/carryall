@@ -35,8 +35,7 @@ affected and restore with later versions (they cannot be used as the base of an 
 - The saved list of apps was written through a link of the same name instead of replacing it. Names in an archive could
   send escape codes to the terminal. On Windows, a `scoop.cmd` in the current folder could run instead of the real one.
 
-- Data is now flushed to the disk before a backup or a restored file is reported as done, so a power cut right after
-  cannot leave a "finished" backup empty.
+- Data is now flushed to the disk before a backup is reported as done, so a power cut right after cannot leave a "finished" backup empty; restored files are written to a unique temporary file and renamed atomically into place.
 
 **Until you have these fixes, do not restore archives you did not make yourself.**
 

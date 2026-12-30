@@ -22,6 +22,11 @@ install -Dm644 "$ROOT/README.md" "$PKG/usr/share/doc/carryall/README.md"
 install -Dm644 "$ROOT/LICENSE" "$PKG/usr/share/doc/carryall/copyright"
 install -Dm644 "$ROOT/THIRD-PARTY-LICENSES.txt" "$PKG/usr/share/doc/carryall/THIRD-PARTY-LICENSES.txt"
 SIZE=$(du -sk "$PKG" | cut -f1)
+GLIBC_MIN="2.34"
+if command -v objdump >/dev/null 2>&1; then
+  DETECTED=$(objdump -T "$BIN" 2>/dev/null | sed -n 's/.*GLIBC_\([0-9][0-9.]*\).*/\1/p' | sort -Vu | tail -n 1 || true)
+  [ -n "$DETECTED" ] && GLIBC_MIN="$DETECTED"
+fi
 
 mkdir -p "$PKG/DEBIAN"
 cat > "$PKG/DEBIAN/control" <<CONTROL
@@ -32,7 +37,7 @@ Priority: optional
 Architecture: amd64
 Installed-Size: $SIZE
 Maintainer: $MAINTAINER
-Depends: libc6 (>= 2.34)
+Depends: libc6 (>= $GLIBC_MIN), libgcc-s1
 Recommends: xdg-desktop-portal, libdbus-1-3, libxkbcommon0, libwayland-client0, libwayland-egl1, libwayland-cursor0, libegl1 | libgl1, libx11-6, libxkbcommon-x11-0, libxcursor1, libxi6, libxrandr2
 Suggests: zenity, libsecret-tools, rclone
 Homepage: https://github.com/jvikramsrd/carryall

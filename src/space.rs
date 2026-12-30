@@ -64,9 +64,10 @@ fn room_at(dir: &Path) -> Option<Room> {
     // SAFETY: statvfs reported success, and every field is a plain integer that was zeroed before.
     let s = unsafe { s.assume_init() };
     #[allow(clippy::unnecessary_cast)] // the widths differ between systems
-    let (blocks, avail, size) = (s.f_blocks as u64, s.f_bavail as u64, s.f_frsize as u64);
+    let (blocks, avail, frsize, bsize) = (s.f_blocks as u64, s.f_bavail as u64, s.f_frsize as u64, s.f_bsize as u64);
+    let size = if frsize > 0 { frsize } else { bsize };
     // some network and virtual file systems report no size at all: that is "unknown", not "full"
-    (blocks > 0).then(|| Room { free: avail.saturating_mul(size), total: blocks.saturating_mul(size) })
+    (blocks > 0 && size > 0).then(|| Room { free: avail.saturating_mul(size), total: blocks.saturating_mul(size) })
 }
 
 #[cfg(windows)]

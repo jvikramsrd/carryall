@@ -115,10 +115,23 @@ impl Settings {
     }
 
     pub fn load() -> Self {
-        let mut s: Settings = Self::file()
-            .and_then(|f| fs::read(f).ok())
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
+        let mut s: Settings = match Self::file() {
+            Some(f) => match fs::read(&f) {
+                Ok(b) => match serde_json::from_slice(&b) {
+                    Ok(s) => s,
+                    Err(_) => {
+                        // Preserve a corrupt settings file instead of silently overwriting it on the next save.
+                        let bak = f.with_extension("json.corrupt");
+                        if !bak.exists() {
+                            let _ = fs::copy(&f, &bak);
+                        }
+                        Settings::default()
+                    }
+                },
+                Err(_) => Settings::default(),
+            },
+            None => Settings::default(),
+        };
         s.fill_sources();
         s
     }
@@ -139,15 +152,28 @@ impl Settings {
         self.sources.retain(|s| s.custom || s.path.exists());
     }
 
-    /// Atomic write: temp file then rename.
+    /// Atomic, crash-safe write: unique temp file, flush to disk, then rename.
     pub fn save(&self) -> std::io::Result<()> {
+        use std::io::Write;
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let Some(file) = Self::file() else { return Ok(()) };
         if let Some(d) = file.parent() {
             fs::create_dir_all(d)?;
         }
-        let tmp = file.with_extension("json.tmp");
-        fs::write(&tmp, serde_json::to_vec_pretty(self).unwrap_or_default())?;
-        fs::rename(tmp, file)
+        let bytes = serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?;
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = file.with_file_name(format!("settings.{}.{seq}.json.tmp", std::process::id()));
+        let res = (|| -> std::io::Result<()> {
+            let mut f = fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+            f.write_all(&bytes)?;
+            f.sync_all()?;
+            drop(f);
+            fs::rename(&tmp, &file)
+        })();
+        if res.is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+        res
     }
 
     pub fn record_backup(&mut self, r: BackupRecord) {

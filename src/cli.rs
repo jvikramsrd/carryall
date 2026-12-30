@@ -353,14 +353,15 @@ fn ask(question: &str) -> Result<String> {
 
 /// A new password, typed twice: a typing mistake would lock the backup for good.
 fn ask_new() -> Result<String> {
-    let p = ask("Password for the backup (not shown): ")?;
+    let mut p = zeroize::Zeroizing::new(ask("Password for the backup (not shown): ")?);
     if p.chars().count() < 8 {
         bail!("The password must have at least 8 characters. A long passphrase is best.");
     }
-    if ask("The same password again: ")? != p {
+    let p2 = zeroize::Zeroizing::new(ask("The same password again: ")?);
+    if *p2 != *p {
         bail!("The two passwords are not the same.");
     }
-    Ok(p)
+    Ok(std::mem::take(&mut *p))
 }
 
 /// The password to encrypt with, or None for a backup that is not encrypted.
@@ -377,18 +378,32 @@ fn password_for_new(needed: bool) -> Result<Option<String>> {
     }
 }
 
-/// The password that opens `archive`. Asks for it when it is needed, was not given, and someone is there to type it.
-fn password_to_open(archive: &Path) -> Result<Option<String>> {
-    if !core::is_encrypted(archive) {
+fn password_to_open_with(archive: &Path, ask_flag: bool, explicit_pw: Option<String>, is_tty: bool, prompt: impl FnOnce() -> Result<String>) -> Result<Option<String>> {
+    if ask_flag {
+        if archive.exists() && !core::is_encrypted(archive) {
+            bail!("This archive is not encrypted, even though a password was expected.");
+        }
+        if !archive.exists() {
+            return Ok(None);
+        }
+        return prompt().map(Some);
+    }
+    if let Some(p) = explicit_pw {
+        return Ok(Some(p));
+    }
+    if !core::is_encrypted(archive) || !is_tty {
         return Ok(None);
     }
-    if !ASK.load(Ordering::Relaxed) {
-        let p = password();
-        if p.is_some() || !std::io::stdin().is_terminal() {
-            return Ok(p);
-        }
-    }
-    ask("Password of this backup (not shown): ").map(Some)
+    prompt().map(Some)
+}
+
+/// The password that opens `archive`. Asks for it when it is needed, was not given, and someone is there to type it.
+/// Never drops an explicit password (-p, --password-file, --keyring, or CARRYALL_PASSWORD) on an unencrypted file,
+/// so a forged plaintext replacement cannot bypass encryption checks.
+fn password_to_open(archive: &Path) -> Result<Option<String>> {
+    let ask_flag = ASK.load(Ordering::Relaxed);
+    let explicit = if ask_flag { None } else { password_checked()? };
+    password_to_open_with(archive, ask_flag, explicit, std::io::stdin().is_terminal(), || ask("Password of this backup (not shown): "))
 }
 
 fn password() -> Option<String> {
@@ -537,6 +552,7 @@ pub fn run(cli: Cli) -> Result<()> {
                     sources.push(Source { label: f.label, path: f.path, excludes: f.skip });
                 }
             }
+            let sources = core::unique_labels(sources);
             let mut ex = if no_default_excludes { Vec::new() } else { core::default_excludes() };
             ex.extend(excludes);
             // asked before anything is drawn on the screen
@@ -615,7 +631,7 @@ pub fn run(cli: Cli) -> Result<()> {
             let mut out = std::io::BufWriter::new(std::io::stdout().lock());
             for e in m.entries.iter().filter(|e| find.as_ref().is_none_or(|f| e.path.to_lowercase().contains(f))) {
                 files += 1;
-                bytes += e.size;
+                bytes = bytes.saturating_add(e.size);
                 // `carryall list … | head` closes the pipe early, which is fine
                 if writeln!(out, "{:>10}  {}", core::human(e.size), printable(&e.path).replace(['\n', '\t'], "\u{fffd}")).is_err() {
                     return Ok(());
@@ -626,11 +642,11 @@ pub fn run(cli: Cli) -> Result<()> {
         }
         Command::Clean { dir, name, keep, yes } => {
             let first_encrypted = std::fs::read_dir(&dir).with_context(|| format!("reading {}", dir.display()))?.flatten().map(|e| e.path()).find(|p| {
-                p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(&format!("{name}-"))) && p.is_file() && core::is_encrypted(p)
+                p.file_name().is_some_and(|n| crate::cleanup::belongs(&n.to_string_lossy(), &name)) && p.is_file() && core::is_encrypted(p)
             });
             let pw = match first_encrypted {
                 Some(p) => password_to_open(&p)?,
-                None => None,
+                None => password_checked()?,
             };
             let p = crate::cleanup::plan(&dir, &name, keep as usize, pw.as_deref())?;
             for o in &p.delete {
@@ -678,9 +694,13 @@ pub fn run(cli: Cli) -> Result<()> {
         }
         Command::Password(c) => match c {
             PasswordCmd::Set { name } => {
-                let pw = match password_checked()? {
-                    Some(p) => p,
-                    None => ask_new()?,
+                let pw = if ASK.load(Ordering::Relaxed) {
+                    ask_new()?
+                } else {
+                    match password_checked()? {
+                        Some(p) => p,
+                        None => ask_new()?,
+                    }
                 };
                 crate::keyring::set(&name, &pw)?;
                 println!("Saved in the system's password store as {name}. Use it with --keyring {name}. Keep the password somewhere else too: a new computer does not have this store.");
@@ -717,13 +737,26 @@ pub fn run(cli: Cli) -> Result<()> {
         Command::AutoBackup { dir, name, dirs, no_incremental, full_every, level, excludes, no_default_excludes, no_apps, care } => {
             let mut ex = if no_default_excludes { Vec::new() } else { core::default_excludes() };
             ex.extend(excludes);
-            let r = runner();
             // nobody reads the screen of a scheduled run: a password file that cannot be read goes in the log too
-            let pw = password_checked().unwrap_or_else(|e| {
-                crate::auto::record_failure(&dir, &e);
-                eprintln!("error: {e:#}");
-                std::process::exit(2);
-            });
+            let pw = if ASK.load(Ordering::Relaxed) {
+                let has_enc = crate::auto::newest_previous(&dir, &name).is_some_and(|p| core::is_encrypted(&p));
+                let res = if has_enc { ask("Password for the backup (not shown): ") } else { ask_new() };
+                match res {
+                    Ok(p) => Some(p),
+                    Err(e) => {
+                        crate::auto::record_failure(&dir, &e);
+                        eprintln!("error: {e:#}");
+                        std::process::exit(2);
+                    }
+                }
+            } else {
+                password_checked().unwrap_or_else(|e| {
+                    crate::auto::record_failure(&dir, &e);
+                    eprintln!("error: {e:#}");
+                    std::process::exit(2);
+                })
+            };
+            let r = runner();
             let o = crate::auto::AutoOptions { dir, name, dirs, incremental: !no_incremental, full_every, level, excludes: ex, apps: !no_apps, keep: care.keep, verify_days: care.verify_days, copy_to: care.copy_to, low_space: crate::settings::Settings::load().low_space };
             let res = crate::auto::run(&o, pw, &r.job);
             r.finish();
@@ -754,6 +787,16 @@ fn schedule_cmd(cmd: ScheduleCmd, password_file: Option<&Path>, mut keyring: Opt
             }
             let every = schedule::parse_every(&every)?;
             let (hour, minute) = schedule::parse_at(every, &at)?;
+            let backend = backend_from(&backend)?;
+            if dirs.is_empty() {
+                bail!("Choose at least one folder to back up.");
+            }
+            for d in &dirs {
+                std::fs::canonicalize(d).with_context(|| format!("the folder {} does not exist", d.display()))?;
+            }
+            if let Some(d) = care.copy_to.iter().find(|d| !crate::copies::valid(d)) {
+                bail!("\"{d}\" is not a place for a copy. Give the full path of a folder, or name:folder, where name is one that `rclone listremotes` shows.");
+            }
             // A scheduled backup runs with nobody there to type a password.
             if ASK.load(Ordering::Relaxed) {
                 if print {
@@ -774,7 +817,6 @@ fn schedule_cmd(cmd: ScheduleCmd, password_file: Option<&Path>, mut keyring: Opt
             let by_keyring = keyring.is_some();
             let dir = std::path::absolute(&dir)?;
             let spec = schedule::make_spec(&schedule::NewSchedule { name, dir: dir.clone(), dirs, every, hour, minute, incremental: !no_incremental, full_every, apps: !no_apps, password_file: password_file.map(Path::to_path_buf), keyring, keep, verify_days: care.verify_days, copy_to: care.copy_to })?;
-            let backend = backend_from(&backend)?;
             let msg = schedule::add(&spec, backend, print)?;
             println!("{msg}");
             if !print {
@@ -893,7 +935,12 @@ fn apps_cmd(cmd: AppsCmd) -> Result<()> {
                 let rows: Vec<_> = items.iter().map(plan_json).collect();
                 println!("{}", serde_json::to_string_pretty(&rows)?);
             } else {
-                print!("{}", plan::report_markdown(&inv, &target, &items));
+                let text = plan::report_markdown(&inv, &target, &items);
+                if std::io::stdout().is_terminal() {
+                    print!("{}", printable(&text));
+                } else {
+                    print!("{text}");
+                }
             }
         }
         AppsCmd::Script { plan: args, output, dry_run, no_refresh } => {
@@ -994,5 +1041,29 @@ mod tests {
         let p = super::printable("a\u{1b}]0;x\u{7}b\rc\u{9b}2J\u{202e}gpj.exe\n\tDocumentos é 文件");
         assert!(!p.chars().any(|c| (c.is_control() && c != '\n' && c != '\t') || c == '\u{202e}'), "{p:?}");
         assert!(p.ends_with("gpj.exe\n\tDocumentos é 文件"));
+    }
+
+    #[test]
+    fn password_to_open_never_drops_explicit_password_on_plaintext_archive() {
+        let dir = std::env::temp_dir().join(format!("carryall-cli-pw-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let plain = dir.join("plain.tar.zst");
+        std::fs::write(&plain, b"not-encrypted-content").unwrap();
+        let missing = dir.join("missing.tar.zst.enc");
+
+        // Explicit -p on a plaintext archive fails immediately instead of returning Ok(None).
+        let err = super::password_to_open_with(&plain, true, None, true, || unreachable!("should not prompt on plaintext")).unwrap_err();
+        assert!(err.to_string().contains("not encrypted"), "{err}");
+
+        // Explicit -p on a missing file lets the caller produce the real OS open error.
+        assert!(super::password_to_open_with(&missing, true, None, true, || unreachable!("should not prompt on missing")).unwrap().is_none());
+
+        // Explicit --password-file / --keyring / CARRYALL_PASSWORD is preserved so open_tar_checked rejects plaintext.
+        assert_eq!(super::password_to_open_with(&plain, false, Some("pw".into()), false, || unreachable!()).unwrap().as_deref(), Some("pw"));
+
+        // Without any password requested, plaintext opens with None.
+        assert!(super::password_to_open_with(&plain, false, None, true, || unreachable!()).unwrap().is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

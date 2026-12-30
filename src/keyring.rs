@@ -6,7 +6,8 @@
 use anyhow::{Result, anyhow, bail};
 
 pub fn valid_name(n: &str) -> bool {
-    !n.is_empty() && n.len() <= 40 && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    let mut chars = n.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphanumeric()) && n.len() <= 40 && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
 fn check(name: &str) -> Result<()> {
@@ -54,7 +55,15 @@ mod imp {
         crate::notify::session_bus(&mut c);
         let mut child = c.spawn().context("The system's password store needs the program secret-tool (package libsecret or libsecret-tools)")?;
         if let (Some(text), Some(mut stdin)) = (input, child.stdin.take()) {
-            stdin.write_all(text.as_bytes())?;
+            // If secret-tool exits early (e.g., locked keyring or missing D-Bus), ignore EPIPE so we still reap the
+            // child and surface its stderr message instead of "Broken pipe".
+            if let Err(e) = stdin.write_all(text.as_bytes())
+                && e.kind() != std::io::ErrorKind::BrokenPipe
+            {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(e.into());
+            }
         }
         let end = Instant::now() + Duration::from_secs(90);
         let status = loop {
@@ -76,7 +85,7 @@ mod imp {
     }
 
     pub fn set(name: &str, password: &str) -> Result<()> {
-        let (ok, _, err) = tool(&["store", &format!("--label=Carryall backup password ({name})"), "application", "carryall", "name", name], Some(password))?;
+        let (ok, _, err) = tool(&["store", &format!("--label=Carryall backup password ({name})"), "--", "application", "carryall", "name", name], Some(password))?;
         if !ok {
             bail!("The system's password store refused the password: {err}");
         }
@@ -84,7 +93,7 @@ mod imp {
     }
 
     pub fn get(name: &str) -> Result<Option<String>> {
-        let (ok, out, err) = tool(&["lookup", "application", "carryall", "name", name], None)?;
+        let (ok, out, err) = tool(&["lookup", "--", "application", "carryall", "name", name], None)?;
         if !ok && !err.is_empty() {
             bail!("The system's password store could not be read: {err}");
         }
@@ -95,7 +104,7 @@ mod imp {
         if get(name)?.is_none() {
             return Ok(false);
         }
-        let (ok, _, err) = tool(&["clear", "application", "carryall", "name", name], None)?;
+        let (ok, _, err) = tool(&["clear", "--", "application", "carryall", "name", name], None)?;
         if !ok {
             bail!("The system's password store could not remove the password: {err}");
         }
@@ -200,5 +209,18 @@ mod imp {
             bail!("Windows Credential Manager could not remove the password: {e}");
         }
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_cannot_start_with_a_dash() {
+        assert!(valid_name("backup-1_a"));
+        for bad in ["", "-daily", "--help", "a b", "a/b", &"x".repeat(41)] {
+            assert!(!valid_name(bad), "{bad:?}");
+        }
     }
 }

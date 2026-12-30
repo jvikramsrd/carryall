@@ -8,12 +8,9 @@
 use anyhow::{Result, bail};
 use aead_stream::{DecryptorBE32, EncryptorBE32};
 use argon2::{Algorithm, Argon2, Params, Version};
-use chacha20poly1305::{
-    KeyInit, XChaCha20Poly1305,
-
-};
+use chacha20poly1305::{KeyInit, XChaCha20Poly1305};
 use std::io::{self, Read, Write};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 pub const MAGIC: &[u8; 6] = b"PBENC1";
 const SALT: usize = 16;
@@ -35,6 +32,13 @@ pub struct EncryptWriter<W: Write> {
     inner: W,
     enc: Option<EncryptorBE32<XChaCha20Poly1305>>,
     buf: Vec<u8>,
+    failed: bool,
+}
+
+impl<W: Write> Drop for EncryptWriter<W> {
+    fn drop(&mut self) {
+        self.buf.zeroize();
+    }
 }
 
 impl<W: Write> EncryptWriter<W> {
@@ -51,34 +55,63 @@ impl<W: Write> EncryptWriter<W> {
         Ok(Self {
             inner,
             enc: Some(EncryptorBE32::from_aead(cipher, (&nonce).into())),
-            buf: Vec::with_capacity(CHUNK),
+            buf: Vec::with_capacity(CHUNK + TAG),
+            failed: false,
         })
     }
 
     /// Flush the final (flagged) chunk and return the inner writer.
     pub fn finish(mut self) -> Result<W> {
+        if self.failed {
+            bail!("encryption failed after an earlier write error");
+        }
         let enc = self.enc.take().expect("finish called once");
-        let ct = enc.encrypt_last(self.buf.as_slice()).map_err(|_| anyhow::anyhow!("encryption failed"))?;
-        self.inner.write_all(&ct)?;
-        Ok(self.inner)
+        if enc.encrypt_last_in_place(&[], &mut self.buf).is_err() {
+            self.failed = true;
+            self.buf.zeroize();
+            bail!("encryption failed");
+        }
+        let res = self.inner.write_all(&self.buf);
+        self.buf.zeroize();
+        if let Err(e) = res {
+            self.failed = true;
+            return Err(e.into());
+        }
+        // Take inner out cleanly before Drop runs.
+        // SAFETY: `finish` consumes `self`; returning `self.inner` via ManuallyDrop avoids partial-move with Drop.
+        let mut me = std::mem::ManuallyDrop::new(self);
+        me.buf.zeroize();
+        // SAFETY: `me` will not be dropped, so moving `inner` and dropping the remaining fields is sound.
+        let inner = unsafe { std::ptr::read(&me.inner) };
+        unsafe {
+            std::ptr::drop_in_place(&mut me.enc);
+            std::ptr::drop_in_place(&mut me.buf);
+        }
+        Ok(inner)
     }
 }
 
 impl<W: Write> Write for EncryptWriter<W> {
     fn write(&mut self, mut data: &[u8]) -> io::Result<usize> {
+        if self.failed {
+            return Err(io::Error::other("encryption failed after an earlier write error"));
+        }
         let total = data.len();
         while !data.is_empty() {
             // A full buffer is only sealed once more data arrives, so the true
             // last chunk is always left for finish().
             if self.buf.len() == CHUNK {
-                let ct = self
-                    .enc
-                    .as_mut()
-                    .unwrap()
-                    .encrypt_next(self.buf.as_slice())
-                    .map_err(|_| io::Error::other("encryption failed"))?;
-                self.inner.write_all(&ct)?;
-                self.buf.clear();
+                if self.enc.as_mut().unwrap().encrypt_next_in_place(&[], &mut self.buf).is_err() {
+                    self.failed = true;
+                    self.buf.zeroize();
+                    return Err(io::Error::other("encryption failed"));
+                }
+                let res = self.inner.write_all(&self.buf);
+                self.buf.zeroize();
+                if let Err(e) = res {
+                    self.failed = true;
+                    return Err(e);
+                }
             }
             let n = (CHUNK - self.buf.len()).min(data.len());
             self.buf.extend_from_slice(&data[..n]);
@@ -94,13 +127,20 @@ impl<W: Write> Write for EncryptWriter<W> {
 pub struct DecryptReader<R: Read> {
     inner: R,
     dec: Option<DecryptorBE32<XChaCha20Poly1305>>,
-    carry: Vec<u8>, // ciphertext already read ahead
+    carry: Option<u8>, // 1 lookahead ciphertext byte already read
     plain: Vec<u8>,
     pos: usize,
     done: bool,
     /// Set by the first decryption error. After that every read fails the same way: a reader that already saw
     /// damaged data must never look like a clean end of file, and must not be driven into a consumed decryptor.
     failed: bool,
+}
+
+impl<R: Read> Drop for DecryptReader<R> {
+    fn drop(&mut self) {
+        self.plain.zeroize();
+        self.carry = None;
+    }
 }
 
 impl<R: Read> DecryptReader<R> {
@@ -115,8 +155,8 @@ impl<R: Read> DecryptReader<R> {
         let mut r = Self {
             inner,
             dec: Some(DecryptorBE32::from_aead(cipher, (&nonce).into())),
-            carry: Vec::new(),
-            plain: Vec::new(),
+            carry: None,
+            plain: Vec::with_capacity(CHUNK + TAG + 1),
             pos: 0,
             done: false,
             failed: false,
@@ -132,6 +172,7 @@ impl<R: Read> DecryptReader<R> {
         let result = self.read_chunk();
         if result.is_err() {
             self.failed = true;
+            self.plain.zeroize();
         }
         result
     }
@@ -139,23 +180,28 @@ impl<R: Read> DecryptReader<R> {
     fn read_chunk(&mut self) -> io::Result<()> {
         let want = CHUNK + TAG;
         // Read up to want+1 bytes: if we get the extra byte, this chunk is not the last.
-        let mut buf = std::mem::take(&mut self.carry);
-        let mut tmp = vec![0u8; want + 1 - buf.len()];
-        let mut got = 0;
-        while got < tmp.len() {
-            let n = self.inner.read(&mut tmp[got..])?;
-            if n == 0 {
-                break;
-            }
-            got += n;
+        self.plain.zeroize();
+        let mut got = 0usize;
+        if let Some(b) = self.carry.take() {
+            self.plain.push(b);
+            got = 1;
         }
-        buf.extend_from_slice(&tmp[..got]);
+        self.plain.resize(want + 1, 0);
+        while got < want + 1 {
+            match self.inner.read(&mut self.plain[got..]) {
+                Ok(0) => break,
+                Ok(n) => got += n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        self.plain.truncate(got);
         let bad = |_| io::Error::new(io::ErrorKind::InvalidData, "decryption failed (wrong password or corrupted data)");
-        if buf.len() > want {
-            self.carry = buf.split_off(want);
-            self.plain = self.dec.as_mut().unwrap().decrypt_next(buf.as_slice()).map_err(bad)?;
+        if self.plain.len() > want {
+            self.carry = self.plain.pop();
+            self.dec.as_mut().unwrap().decrypt_next_in_place(&[], &mut self.plain).map_err(bad)?;
         } else {
-            self.plain = self.dec.take().unwrap().decrypt_last(buf.as_slice()).map_err(bad)?;
+            self.dec.take().unwrap().decrypt_last_in_place(&[], &mut self.plain).map_err(bad)?;
             self.done = true;
         }
         self.pos = 0;
@@ -248,5 +294,60 @@ mod tests {
         for _ in 0..3 {
             assert!(r.read(&mut sink).is_err(), "later reads must fail the same way, not panic or return 0");
         }
+    }
+
+    #[test]
+    fn interrupted_reads_are_retried_without_poisoning_decrypt_reader() {
+        struct FlakyReader<'a> {
+            data: &'a [u8],
+            pos: usize,
+            calls: usize,
+        }
+        impl Read for FlakyReader<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                self.calls += 1;
+                if self.calls.is_multiple_of(3) {
+                    return Err(io::Error::new(io::ErrorKind::Interrupted, "EINTR"));
+                }
+                let n = buf.len().min(self.data.len() - self.pos).min(1024);
+                buf[..n].copy_from_slice(&self.data[self.pos..self.pos + n]);
+                self.pos += n;
+                Ok(n)
+            }
+        }
+        let plain: Vec<u8> = (0..(2 * CHUNK + 77)).map(|i| (i * 17 % 251) as u8).collect();
+        let mut w = EncryptWriter::new(Vec::new(), "pw-for-tests").unwrap();
+        w.write_all(&plain).unwrap();
+        let ct = w.finish().unwrap();
+        let mut r = DecryptReader::new(FlakyReader { data: &ct[6..], pos: 0, calls: 0 }, "pw-for-tests").unwrap();
+        let mut out = Vec::new();
+        r.read_to_end(&mut out).unwrap();
+        assert_eq!(out, plain);
+    }
+
+    #[test]
+    fn write_error_poisons_encrypt_writer_instead_of_reencrypting_chunk() {
+        struct FailOnce {
+            failed: bool,
+            out: Vec<u8>,
+        }
+        impl Write for FailOnce {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                if !self.failed && buf.len() >= CHUNK {
+                    self.failed = true;
+                    return Err(io::Error::other("disk error"));
+                }
+                self.out.extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut w = EncryptWriter::new(FailOnce { failed: false, out: Vec::new() }, "pw-for-tests").unwrap();
+        w.write_all(&vec![1u8; CHUNK]).unwrap();
+        assert!(w.write_all(b"x").is_err(), "chunk flush should fail");
+        assert!(w.write_all(b"y").is_err(), "writer must stay poisoned after a write error");
+        assert!(w.finish().is_err(), "finish must fail after a write error");
     }
 }

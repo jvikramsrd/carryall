@@ -64,7 +64,8 @@ pub fn parse_at(every: Every, s: &str) -> Result<(u32, u32)> {
 }
 
 pub fn valid_name(n: &str) -> bool {
-    !n.is_empty() && n.len() <= 40 && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    let mut chars = n.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphanumeric()) && n.len() <= 40 && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
 #[derive(Clone, Debug)]
@@ -185,15 +186,32 @@ pub fn cron_line(s: &Spec) -> Result<String> {
     let when = match s.every {
         Every::Hourly => format!("{} * * * *", s.minute),
         Every::Daily => format!("{} {} * * *", s.minute, s.hour),
-        Every::Weekly(d) => format!("{} {} * * {}", s.minute, s.hour, d as u32 % 7 + 1),
+        // POSIX & BusyBox cron accept 0..=6 (0 = Sunday, 1 = Monday .. 6 = Saturday).
+        Every::Weekly(d) => format!("{} {} * * {}", s.minute, s.hour, (d as u32 + 1) % 7),
     };
     let mut cmd = sh_quote(&s.exe.to_string_lossy())?;
     for a in &s.args {
         cmd.push(' ');
         cmd.push_str(&sh_quote(a)?);
     }
-    // cron turns every unescaped % into a line break
-    Ok(format!("{when} {} # carryall:{}", cmd.replace('%', "\\%"), s.name))
+    // cron turns every unescaped % into a line break; if a backslash immediately precedes %, close and reopen
+    // the single quote before \% so cron never treats \\ as escaping the backslash and leaving % unescaped.
+    let mut escaped = String::with_capacity(cmd.len() + 8);
+    let mut prev_bs = false;
+    for c in cmd.chars() {
+        if c == '%' {
+            if prev_bs {
+                escaped.push_str("''\\%");
+            } else {
+                escaped.push_str("\\%");
+            }
+            prev_bs = false;
+        } else {
+            prev_bs = c == '\\';
+            escaped.push(c);
+        }
+    }
+    Ok(format!("{when} {escaped} # carryall:{}", s.name))
 }
 
 /// The day a Task Scheduler trigger "starts". It is long past on purpose: the trigger's time of day and weekday decide
@@ -321,10 +339,28 @@ fn unit_dir() -> Result<PathBuf> {
     Ok(dirs::config_dir().ok_or_else(|| anyhow!("no configuration folder"))?.join("systemd").join("user"))
 }
 
+fn schtasks_cmd() -> Command {
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut c = Command::new("schtasks");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    c
+}
+
 fn read_crontab() -> Result<String> {
     let o = Command::new("crontab").arg("-l").output().context("running crontab")?;
-    // no crontab yet is an empty one
-    Ok(if o.status.success() { String::from_utf8_lossy(&o.stdout).into_owned() } else { String::new() })
+    if o.status.success() {
+        return Ok(String::from_utf8_lossy(&o.stdout).into_owned());
+    }
+    let err = String::from_utf8_lossy(&o.stderr);
+    // "no crontab for <user>" is normal when the user has none yet; any other error must not wipe existing jobs.
+    if err.to_lowercase().contains("no crontab") || err.trim().is_empty() {
+        return Ok(String::new());
+    }
+    bail!("crontab -l failed: {}", err.trim())
 }
 
 fn write_crontab(text: &str) -> Result<()> {
@@ -359,11 +395,10 @@ pub fn add(s: &Spec, backend: Backend, print_only: bool) -> Result<String> {
             std::fs::create_dir_all(&dir)?;
             for (ext, text) in [("service", &service), ("timer", &timer)] {
                 let path = dir.join(format!("carryall-{}.{ext}", s.name));
-                if let Ok(old) = std::fs::read_to_string(&path) {
-                    if !old.starts_with(MARK) {
+                if let Ok(old) = std::fs::read_to_string(&path)
+                    && !old.starts_with(MARK) {
                         bail!("{} exists and was not made by Carryall; choose another name.", path.display());
                     }
-                }
                 std::fs::write(&path, text).with_context(|| format!("writing {}", path.display()))?;
             }
             if !ok(Command::new("systemctl").args(["--user", "daemon-reload"])) || !ok(Command::new("systemctl").args(["--user", "enable", "--now", &format!("carryall-{}.timer", s.name)])) {
@@ -388,7 +423,7 @@ pub fn add(s: &Spec, backend: Backend, print_only: bool) -> Result<String> {
             }
             let file = std::env::temp_dir().join(format!("carryall-task-{}-{}.xml", std::process::id(), s.name));
             std::fs::write(&file, utf16_file(&xml)).context("writing the task file")?;
-            let out = Command::new("schtasks").args(["/Create", "/TN", &task, "/XML"]).arg(&file).arg("/F").output();
+            let out = schtasks_cmd().args(["/Create", "/TN", &task, "/XML"]).arg(&file).arg("/F").output();
             let _ = std::fs::remove_file(&file);
             let out = out.context("running schtasks")?;
             if !out.status.success() {
@@ -422,21 +457,22 @@ pub fn remove(name: &str, backend: Backend) -> Result<String> {
         }
         Backend::Cron => {
             let table = read_crontab()?;
-            let new = without_job(&table, name);
-            if new == table || !table.contains(&format!("# carryall:{name}")) {
+            let tag = format!("# carryall:{name}");
+            if !table.lines().any(|l| l.trim_end().ends_with(&tag)) {
                 bail!("There is no Carryall schedule called {name}.");
             }
+            let new = without_job(&table, name);
             write_crontab(&new)?;
             Ok(format!("Removed the schedule {name}. Backups already made were not touched."))
         }
         Backend::Schtasks => {
-            let out = Command::new("schtasks").args(["/Delete", "/TN", &format!("Carryall\\{name}"), "/F"]).output().context("running schtasks")?;
+            let out = schtasks_cmd().args(["/Delete", "/TN", &format!("Carryall\\{name}"), "/F"]).output().context("running schtasks")?;
             if !out.status.success() {
                 bail!("Could not remove the task: {}", String::from_utf8_lossy(&out.stderr).trim());
             }
             // Tidy up: remove the now empty "Carryall" folder. Windows refuses ("The directory is not empty") while
             // another task is still in it, so this cannot remove anything else; a failure is of no interest.
-            let _ = Command::new("schtasks").args(["/Delete", "/TN", "\\Carryall", "/F"]).output();
+            let _ = schtasks_cmd().args(["/Delete", "/TN", "\\Carryall", "/F"]).output();
             Ok(format!("Removed the schedule {name}. Backups already made were not touched."))
         }
     }
@@ -522,15 +558,7 @@ pub fn backup_folders() -> Vec<PathBuf> {
         }
         Ok(Backend::Cron) => read_crontab().unwrap_or_default().lines().filter(|l| l.contains("# carryall:")).map(String::from).collect(),
         Ok(Backend::Schtasks) => {
-            let ask = |args: &[&str]| {
-                let mut c = Command::new("schtasks");
-                #[cfg(windows)]
-                {
-                    use std::os::windows::process::CommandExt;
-                    c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-                }
-                c.args(args).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()
-            };
+            let ask = |args: &[&str]| schtasks_cmd().args(args).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
             let all = ask(&["/Query", "/FO", "CSV", "/NH"]);
             let names = all.lines().filter_map(|l| l.trim_start_matches('"').split("\",\"").next()).filter(|n| n.starts_with("\\Carryall\\"));
             names.map(|n| ask(&["/Query", "/TN", n, "/XML"])).collect()
@@ -575,15 +603,14 @@ pub fn list(backend: Backend) -> Result<Vec<String>> {
             }
         }
         Backend::Schtasks => {
-            let out = Command::new("schtasks").args(["/Query", "/FO", "CSV", "/NH"]).output().context("running schtasks")?;
+            let out = schtasks_cmd().args(["/Query", "/FO", "CSV", "/NH"]).output().context("running schtasks")?;
             for l in String::from_utf8_lossy(&out.stdout).lines() {
                 let mut f = l.trim_start_matches('"').split("\",\"");
-                if let (Some(n), next) = (f.next(), f.next()) {
-                    if let Some(name) = n.strip_prefix("\\Carryall\\") {
-                        let xml = Command::new("schtasks").args(["/Query", "/TN", n, "/XML"]).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+                if let (Some(n), next) = (f.next(), f.next())
+                    && let Some(name) = n.strip_prefix("\\Carryall\\") {
+                        let xml = schtasks_cmd().args(["/Query", "/TN", n, "/XML"]).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
                         v.push(format!("{name}  (next run: {}){}", next.unwrap_or("?"), program_note(xml.and_then(|x| task_program(&x)))));
                     }
-                }
             }
         }
     }
@@ -695,7 +722,7 @@ mod tests {
         assert_eq!(parse_every("mon").unwrap(), Every::Weekly(0));
         assert_eq!(parse_every("Sunday").unwrap(), Every::Weekly(6));
         assert!(parse_every("monthly").is_err());
-        assert!(valid_name("my-docs_2") && !valid_name("a b") && !valid_name("") && !valid_name("../x") && !valid_name(&"x".repeat(41)));
+        assert!(valid_name("my-docs_2") && !valid_name("a b") && !valid_name("") && !valid_name("../x") && !valid_name("-daily") && !valid_name("--all") && !valid_name(&"x".repeat(41)));
     }
 
     #[test]
@@ -721,6 +748,10 @@ mod tests {
         let mut w = s.clone();
         w.every = Every::Weekly(0);
         assert!(cron_line(&w).unwrap().starts_with("30 2 * * 1 "));
+        w.every = Every::Weekly(6);
+        assert!(cron_line(&w).unwrap().starts_with("30 2 * * 0 "), "Sunday must be 0 for POSIX/BusyBox cron: {}", cron_line(&w).unwrap());
+        let pct = cron_line(&spec(&["auto-backup", "--name", "a\\%b"])).unwrap();
+        assert!(!pct.contains("\\\\%"), "backslash before percent must not unescape percent in cron: {pct}");
         w.every = Every::Hourly;
         assert!(cron_line(&w).unwrap().starts_with("30 * * * * "));
         assert!(cron_line(&spec(&["a\nb"])).is_err());

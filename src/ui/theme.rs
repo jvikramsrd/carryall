@@ -56,30 +56,31 @@ pub const LIGHT: Pal = Pal {
     dark: false,
 };
 
-/// Pitch dark: true black behind everything (good on OLED screens), with cards only a shade lighter and told apart by
-/// their borders. Text keeps at least a 4.5:1 contrast against the black.
+/// Pitch dark: true black behind everything (good on OLED screens). Depth comes from the surface
+/// steps themselves, with the hairline as support, so a card reads as a card without its border.
+/// Text keeps at least a 4.5:1 contrast on every surface it lands on.
 pub const DARK: Pal = Pal {
     bg: Color32::from_rgb(0, 0, 0),
     sidebar: Color32::from_rgb(0, 0, 0),
-    card: Color32::from_rgb(10, 13, 10),
-    raised: Color32::from_rgb(18, 22, 18),
-    hover: Color32::from_rgb(27, 33, 27),
-    border: Color32::from_rgb(34, 42, 34),
-    border_strong: Color32::from_rgb(60, 72, 59),
+    card: Color32::from_rgb(18, 22, 18),
+    raised: Color32::from_rgb(27, 33, 27),
+    hover: Color32::from_rgb(36, 44, 36),
+    border: Color32::from_rgb(44, 53, 43),
+    border_strong: Color32::from_rgb(70, 84, 69),
     input: Color32::from_rgb(0, 0, 0),
     text: Color32::from_rgb(236, 241, 233),
     muted: Color32::from_rgb(153, 166, 149),
-    faint: Color32::from_rgb(118, 130, 115),
+    faint: Color32::from_rgb(136, 148, 133),
     accent: Color32::from_rgb(86, 119, 84),
     accent_hover: Color32::from_rgb(93, 126, 91),
-    accent_soft: Color32::from_rgb(24, 36, 24),
+    accent_soft: Color32::from_rgb(30, 46, 30),
     accent_text: Color32::from_rgb(169, 196, 162),
     ok: Color32::from_rgb(52, 199, 123),
-    ok_soft: Color32::from_rgb(8, 36, 24),
+    ok_soft: Color32::from_rgb(10, 44, 29),
     warn: Color32::from_rgb(245, 166, 35),
-    warn_soft: Color32::from_rgb(42, 29, 8),
+    warn_soft: Color32::from_rgb(50, 35, 10),
     err: Color32::from_rgb(255, 92, 108),
-    err_soft: Color32::from_rgb(48, 14, 21),
+    err_soft: Color32::from_rgb(56, 17, 25),
     dark: true,
 };
 
@@ -113,13 +114,19 @@ pub fn semibold() -> FontFamily {
     FontFamily::Name("semibold".into())
 }
 
-/// Bold, for titles only: it sets headings apart from the interface text.
+/// Titles. One step above the interface text in weight; the rest of the hierarchy is size.
 pub fn font_h(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("heading".into()))
 }
 
 pub fn font(size: f32) -> FontId {
     FontId::new(size, FontFamily::Proportional)
+}
+
+/// The mono face, for figures and paths: it keeps columns of numbers lined up, and marks
+/// a path as something the computer wrote rather than something we are saying.
+pub fn mono(size: f32) -> FontId {
+    FontId::monospace(size)
 }
 
 pub fn font_sb(size: f32) -> FontId {
@@ -150,7 +157,7 @@ fn load_fonts(ctx: &egui::Context) {
     // the first family with all its weights, or else the first one that is there at all
     let there = |f: &str| std::path::Path::new(f).is_file();
     if let Some([regular, semibold, bold]) = families.iter().find(|f| there(&f[0]) && (there(&f[1]) || there(&f[2]))).or_else(|| families.iter().find(|f| there(&f[0]))) {
-        for (name, paths, weight) in [("regular", [regular, regular], 400.0), ("semibold", [semibold, bold], 600.0), ("heading", [bold, semibold], 700.0)] {
+        for (name, paths, weight) in [("regular", [regular, regular], 400.0), ("semibold", [semibold, bold], 600.0)] {
             if let Some(bytes) = paths.iter().find_map(|p| std::fs::read(p).ok()) {
                 let mut data = FontData::from_owned(bytes);
                 if regular.contains("[wght]") {
@@ -168,9 +175,8 @@ fn load_fonts(ctx: &egui::Context) {
     } else {
         regular_first
     };
-    // without a bold face on this computer, titles use the semibold one
-    let heading = if loaded.contains(&"heading") { std::iter::once("heading".to_string()).chain(sb.clone()).collect() } else { sb.clone() };
-    fonts.families.insert(FontFamily::Name("heading".into()), heading);
+    // titles share the semibold font data instead of loading the file twice
+    fonts.families.insert(FontFamily::Name("heading".into()), sb.clone());
     fonts.families.insert(semibold(), sb);
     ctx.set_fonts(fonts);
 }
@@ -268,6 +274,7 @@ mod tests {
         for p in [&LIGHT, &DARK] {
             let pairs = [
                 ("text", p.text, p.bg), ("muted", p.muted, p.bg), ("faint", p.faint, p.bg), ("faint on a card", p.faint, p.card), ("muted on hover", p.muted, p.hover),
+                ("faint on a raised surface", p.faint, p.raised), ("faint on hover", p.faint, p.hover), ("text on a card", p.text, p.card), ("muted on a card", p.muted, p.card),
                 ("selected page", p.accent_text, p.accent_soft), ("button", Color32::WHITE, p.accent), ("button under the pointer", Color32::WHITE, p.accent_hover),
                 ("good", p.ok, p.ok_soft), ("warning", p.warn, p.warn_soft), ("error", p.err, p.err_soft), ("warning on a card", p.warn, p.card), ("error on a card", p.err, p.card),
             ];

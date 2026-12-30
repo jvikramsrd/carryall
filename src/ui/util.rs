@@ -86,15 +86,20 @@ pub fn reveal(p: &Path) {
     }
 }
 
-pub fn short_path(p: &Path) -> String {
-    let s = p.display().to_string();
-    if let Some(h) = dirs::home_dir() {
-        let hs = h.display().to_string();
-        if let Some(rest) = s.strip_prefix(&hs) {
-            return format!("~{rest}");
+fn short_path_with_home(p: &Path, home: Option<&Path>) -> String {
+    if let Some(h) = home
+        && let Ok(rest) = p.strip_prefix(h)
+    {
+        if rest.as_os_str().is_empty() {
+            return "~".into();
         }
+        return format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display());
     }
-    s
+    p.display().to_string()
+}
+
+pub fn short_path(p: &Path) -> String {
+    short_path_with_home(p, dirs::home_dir().as_deref())
 }
 
 pub fn os_name(os: &str) -> &'static str {
@@ -103,5 +108,18 @@ pub fn os_name(os: &str) -> &'static str {
         "linux" => "Linux",
         "macos" => "macOS",
         _ => "another system",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_path_respects_directory_boundaries() {
+        let home = Path::new("/home/al");
+        assert_eq!(short_path_with_home(Path::new("/home/al"), Some(home)), "~");
+        assert_eq!(short_path_with_home(Path::new("/home/al/Docs"), Some(home)), format!("~{}Docs", std::path::MAIN_SEPARATOR));
+        assert_eq!(short_path_with_home(Path::new("/home/alice/Docs"), Some(home)), "/home/alice/Docs");
     }
 }

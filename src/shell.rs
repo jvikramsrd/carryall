@@ -16,6 +16,12 @@ fn spawn(program: &str, args: &[&str]) -> std::io::Result<std::process::Child> {
     let build = |prog: &str, a: &[&str]| {
         let mut c = Command::new(prog);
         c.args(a).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        #[cfg(unix)]
+        {
+            // Package manager parsers match English headers/labels (e.g. apt "Candidate:", pacman "Name").
+            // Keep LC_CTYPE intact for UTF-8 package names while forcing English messages.
+            c.env("LC_MESSAGES", "C").env("LANGUAGE", "C");
+        }
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -28,10 +34,10 @@ fn spawn(program: &str, args: &[&str]) -> std::io::Result<std::process::Child> {
         // Windows shims such as scoop.cmd are not found by CreateProcess; go through cmd.exe.
         Err(e) if cfg!(windows) && e.kind() == std::io::ErrorKind::NotFound => {
             // cmd.exe re-parses its command line, so refuse anything it would treat as an operator.
-            if std::iter::once(&program).chain(args.iter()).any(|a| a.chars().any(|c| "&|<>^%\"\r\n".contains(c))) {
+            if std::iter::once(&program).chain(args.iter()).any(|a| a.chars().any(|c| c.is_control() || "&|<>^%\"()!".contains(c))) {
                 return Err(e);
             }
-            let mut a = vec!["/C", program];
+            let mut a = vec!["/D", "/C", program];
             a.extend_from_slice(args);
             let mut c = build("cmd", &a);
             // cmd.exe looks in the current folder before PATH: a scoop.cmd lying in a download folder must not run
@@ -89,7 +95,7 @@ pub fn run(program: &str, args: &[&str], timeout: Duration) -> Option<Output> {
 /// Tools sometimes emit UTF-16 (wsl.exe) or a BOM; normalise to a String.
 pub fn decode(b: &[u8]) -> String {
     if b.len() >= 2 && ((b[0] == 0xFF && b[1] == 0xFE) || (b.len() > 3 && b[1] == 0 && b[3] == 0)) {
-        let u: Vec<u16> = b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        let u: Vec<u16> = b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
         return String::from_utf16_lossy(&u).trim_start_matches('\u{feff}').to_string();
     }
     String::from_utf8_lossy(b).trim_start_matches('\u{feff}').to_string()

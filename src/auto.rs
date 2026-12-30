@@ -47,7 +47,8 @@ pub struct AutoOptions {
 }
 
 pub fn valid_name(n: &str) -> bool {
-    !n.is_empty() && n.len() <= 60 && n.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)) && !n.starts_with('.')
+    let mut chars = n.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphanumeric()) && n.len() <= 60 && chars.all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
 }
 
 pub fn archive_name(name: &str, encrypted: bool, unix: u64) -> String {
@@ -76,10 +77,32 @@ pub fn newest_previous(dir: &Path, name: &str) -> Option<PathBuf> {
         .map(|(_, p)| p)
 }
 
+/// Which schedule a log line belongs to, if known (`None` for legacy untagged lines).
+fn line_schedule<'a>(word: &str, text: &'a str) -> Option<&'a str> {
+    if word == "OK" {
+        let file = text.split_whitespace().next()?;
+        let stem = file.strip_suffix(".enc").unwrap_or(file).strip_suffix(".tar.zst")?;
+        let (name, stamp) = stem.rsplit_once('-')?;
+        return (valid_name(name) && is_stamp(stamp)).then_some(name);
+    }
+    text.strip_prefix('[').and_then(|r| r.split_once("] ")).map(|(n, _)| n).filter(|n| valid_name(n))
+}
+
+fn strip_tag(text: &str) -> &str {
+    text.strip_prefix('[').and_then(|r| r.split_once("] ")).filter(|(n, _)| valid_name(n)).map_or(text, |(_, rest)| rest)
+}
+
 /// What to build on, and a sentence saying why (for the log).
 pub fn choose_base(o: &AutoOptions, password: Option<&str>) -> (Option<PathBuf>, String) {
-    // the word of the newest check counts until a new backup has been made
-    if log_lines(&o.dir).iter().rev().map(|l| l.1.as_str()).find(|w| matches!(*w, "OK" | "DAMAGED")) == Some("DAMAGED") {
+    // the word of the newest check for this schedule counts until a new backup has been made
+    let lines = log_lines(&o.dir);
+    let latest = lines
+        .iter()
+        .rev()
+        .filter(|(_, w, t)| matches!(w.as_str(), "OK" | "DAMAGED") && line_schedule(w, t).is_none_or(|n| n == o.name))
+        .map(|(_, w, _)| w.as_str())
+        .next();
+    if latest == Some("DAMAGED") {
         return (None, "The newest earlier backup is damaged: making a full backup.".into());
     }
     pick_base(o.incremental.then(|| newest_previous(&o.dir, &o.name)).flatten(), o.incremental, o.full_every, password)
@@ -108,7 +131,9 @@ pub fn pick_base(candidate: Option<PathBuf>, incremental: bool, full_every: u32,
 
 /// The first line of a password file. On Unix the file must not be readable by anyone else.
 pub fn read_password_file(path: &Path) -> Result<String> {
-    let md = fs::metadata(path).with_context(|| format!("reading the password file {}", path.display()))?;
+    use std::io::Read;
+    let f = fs::File::open(path).with_context(|| format!("reading the password file {}", path.display()))?;
+    let md = f.metadata().with_context(|| format!("reading the password file {}", path.display()))?;
     if !md.is_file() || md.len() > 4096 {
         bail!("{} is not a password file (it should be a short text file).", path.display());
     }
@@ -119,7 +144,12 @@ pub fn read_password_file(path: &Path) -> Result<String> {
             bail!("{} can be read by other users. Make it private first:  chmod 600 {}", path.display(), path.display());
         }
     }
-    let text = fs::read_to_string(path).with_context(|| format!("reading the password file {}", path.display()))?;
+    let mut buf = Vec::with_capacity(md.len().min(4096) as usize);
+    f.take(4097).read_to_end(&mut buf).with_context(|| format!("reading the password file {}", path.display()))?;
+    if buf.len() > 4096 {
+        bail!("{} is not a password file (it should be a short text file).", path.display());
+    }
+    let text = String::from_utf8(buf).with_context(|| format!("reading the password file {}", path.display()))?;
     let line = text.lines().next().unwrap_or("").trim_end_matches('\r');
     if line.is_empty() {
         bail!("The password file {} is empty.", path.display());
@@ -165,17 +195,25 @@ impl Lock {
 
 /// A short record of each run next to the backups (a scheduler has no screen to print to). It never creates the folder:
 /// if the backup drive is missing there is nowhere to write, and the notice has to carry the news.
-fn append_log(dir: &Path, line: &str) {
+fn append_log_inner(dir: &Path, line: &str, may_rotate: bool) {
     if !dir.is_dir() {
         return;
     }
     let path = dir.join(LOG_FILE);
-    if fs::metadata(&path).is_ok_and(|m| m.len() > 1 << 20) {
+    if may_rotate && fs::metadata(&path).is_ok_and(|m| m.len() > 1 << 20) {
         let _ = fs::rename(&path, dir.join("carryall-auto.log.old"));
     }
     if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&path) {
         let _ = writeln!(f, "{} {line}", core::stamp_utc(core::now_unix()));
     }
+}
+
+fn append_log(dir: &Path, line: &str) {
+    append_log_inner(dir, line, false);
+}
+
+fn append_log_locked(dir: &Path, line: &str) {
+    append_log_inner(dir, line, true);
 }
 
 /// Where the "already told you" marker for backups into `dir` lives.
@@ -225,19 +263,28 @@ fn notice(dir: &Path, title: &str, e: &anyhow::Error) {
     }
 }
 
-fn record_success(dir: &Path, line: &str) {
-    append_log(dir, line);
-    // after a good run the next failure is news again
-    let _ = fs::remove_file(notified_marker(&notice_base(), dir));
+fn notice_damage(dir: &Path, title: &str, e: &anyhow::Error) {
+    let marker = notified_marker(&notice_base(), dir).with_extension("damaged");
+    if !cfg!(test) && std::env::var_os("CARRYALL_NO_NOTIFY").is_none() && first_in(&notice_base(), marker, NOTIFY_EVERY) {
+        crate::notify::show(title, &format!("{e:#}"));
+    }
 }
 
 pub fn run(o: &AutoOptions, password: Option<String>, job: &Job) -> Result<Report> {
     // held until the very end: no other run may build on a backup that the clean-up is about to remove
     let mut lock = None;
     let result = run_inner(o, password.clone(), job, &mut lock);
-    record(o, &result);
+    match &result {
+        Ok(r) => append_log_locked(&o.dir, &format!("OK {} — {}", r.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), r.message)),
+        Err(e) => record_failure(&o.dir, e),
+    }
     let mut report = result?;
     let after = afterwards(o, password.as_deref(), &mut report, job);
+    // Only clear the failure notification throttle once the whole run (including copies, verify, cleanup) succeeded.
+    if after.is_ok() {
+        let _ = fs::remove_file(notified_marker(&notice_base(), &o.dir));
+        let _ = fs::remove_file(notified_marker(&notice_base(), &o.dir).with_extension("damaged"));
+    }
     // last, because the clean-up may just have made room
     if let Some(text) = warn_space(o, crate::space::room(&o.dir)) {
         report.message.push_str(&format!(" {text}"));
@@ -286,13 +333,17 @@ fn warn_space(o: &AutoOptions, room: Option<crate::space::Room>) -> Option<Strin
 fn afterwards(o: &AutoOptions, password: Option<&str>, report: &mut Report, job: &Job) -> Result<()> {
     let Some(archive) = report.path.clone() else { return Ok(()) };
     let mut say = |word: &str, text: String| {
-        append_log(&o.dir, &format!("{word} {text}"));
+        append_log_locked(&o.dir, &format!("{word} [{}] {text}", o.name));
         report.message.push_str(&format!(" {text}"));
     };
     let problem: std::cell::RefCell<Option<anyhow::Error>> = Default::default();
     let trouble = |word: &str, title: &str, e: anyhow::Error| {
-        append_log(&o.dir, &format!("{word} {e:#}"));
-        notice(&o.dir, title, &e);
+        append_log_locked(&o.dir, &format!("{word} [{}] {e:#}", o.name));
+        if word == "DAMAGED" {
+            notice_damage(&o.dir, title, &e);
+        } else {
+            notice(&o.dir, title, &e);
+        }
         problem.borrow_mut().get_or_insert(e);
     };
     for dest in &o.copy_to {
@@ -303,7 +354,7 @@ fn afterwards(o: &AutoOptions, password: Option<&str>, report: &mut Report, job:
             Err(e) => trouble("COPYFAILED", "Carryall: a backup was made, but not copied", e.context(format!("The backup was made, but the copy to {dest} failed"))),
         }
     }
-    if o.verify_days > 0 && verify_due(&o.dir, o.verify_days) {
+    if o.verify_days > 0 && verify_due(&o.dir, &o.name, o.verify_days) {
         job.log("Checking the backup that was just made…".to_string());
         match core::verify_with(&archive, password, &[], job) {
             Ok(r) => say("VERIFIED", r.message),
@@ -325,6 +376,7 @@ fn afterwards(o: &AutoOptions, password: Option<&str>, report: &mut Report, job:
 
 /// Whether a log line speaks of this place, and not of one whose name only starts the same.
 fn about(text: &str, dest: &str) -> bool {
+    let text = strip_tag(text);
     text.ends_with(&format!(" to {dest}.")) || text.contains(&format!(" to {dest} and checked")) || text.starts_with(&format!("{dest} already has")) || text.starts_with(&format!("{dest} is not there"))
 }
 
@@ -344,24 +396,21 @@ pub fn was_copied(dir: &Path, file: &str, dest: &str) -> bool {
     lines[at + 1..].iter().take_while(|l| l.1 != "OK").any(|l| l.1 == "COPIED" && about(&l.2, dest))
 }
 
-fn verify_due(dir: &Path, days: u32) -> bool {
-    let last = log_lines(dir).iter().rev().find(|l| l.1 == "VERIFIED").map(|l| l.0);
+fn verify_due(dir: &Path, name: &str, days: u32) -> bool {
+    let last = log_lines(dir)
+        .iter()
+        .rev()
+        .find(|(_, w, t)| w == "VERIFIED" && line_schedule(w, t).is_none_or(|n| n == name))
+        .map(|l| l.0);
     // an hour of slack, or a daily check would slip to every second day
     last.is_none_or(|t| core::now_unix().saturating_sub(t) + 3600 >= u64::from(days) * 86_400)
 }
 
-fn record(o: &AutoOptions, result: &Result<Report>) {
-    match result {
-        Ok(r) => record_success(&o.dir, &format!("OK {} — {}", r.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), r.message)),
-        Err(e) => record_failure(&o.dir, e),
-    }
-}
-
 fn run_inner(o: &AutoOptions, password: Option<String>, job: &Job, lock: &mut Option<Lock>) -> Result<Report> {
     if !valid_name(&o.name) {
-        bail!("The backup name may only contain letters, digits, '.', '_' and '-' (and not start with a dot).");
+        bail!("The backup name may only contain letters, digits, '.', '_' and '-' (and start with a letter or digit).");
     }
-    if password.is_none() && o.copy_to.iter().any(|d| !crate::copies::is_folder(d)) {
+    if password.is_none() && o.copy_to.iter().any(|d| !crate::copies::is_folder(d) || crate::drives::at(Path::new(d)).kind == crate::drives::Kind::Online) {
         bail!("Only encrypted backups are copied to another place. Choose a password, or leave the copy out.");
     }
     if let Some(d) = o.copy_to.iter().find(|d| !crate::copies::valid(d)) {
@@ -394,11 +443,12 @@ fn run_inner(o: &AutoOptions, password: Option<String>, job: &Job, lock: &mut Op
     if out.exists() {
         bail!("{} already exists (two runs in the same second?).", out.display());
     }
-    let sources = o
-        .dirs
-        .iter()
-        .map(|p| Source { label: crate::secrets::exact_label(p).map(String::from).or_else(|| p.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_else(|| "Folder".into()), path: p.clone(), excludes: Vec::new() })
-        .collect();
+    let sources = core::unique_labels(
+        o.dirs
+            .iter()
+            .map(|p| Source { label: crate::secrets::exact_label(p).map(String::from).or_else(|| p.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_else(|| "Folder".into()), path: p.clone(), excludes: Vec::new() })
+            .collect(),
+    );
     // The backups themselves are often saved inside a folder that is being backed up: never back them up again
     // (nor the lock and the log, which are being written while the backup runs).
     let mut excludes = o.excludes.clone();
@@ -470,9 +520,13 @@ pub fn logged(dir: &Path) -> Vec<Logged> {
                 let (files, bytes) = amount(covered.unwrap_or(said)).unwrap_or_default();
                 v.push(Logged { file: file.to_string(), files, bytes, incremental: covered.is_some(), checked: None });
             }
-            // a check is always of the backup made just before it
+            // a check belongs to the newest backup of the same schedule (or the last backup for legacy lines)
             "VERIFIED" | "DAMAGED" => {
-                if let Some(l) = v.last_mut() {
+                let target = match line_schedule(&word, &text) {
+                    Some(name) => v.iter_mut().rev().find(|l| crate::cleanup::belongs(&l.file, name)),
+                    None => v.last_mut(),
+                };
+                if let Some(l) = target {
                     l.checked = Some((at, word == "VERIFIED"));
                 }
             }
@@ -495,25 +549,35 @@ fn amount(s: &str) -> Option<(u64, u64)> {
 pub fn last_run(dir: &Path) -> Option<LastRun> {
     log_lines(dir).into_iter().rev().find_map(|(at, word, text)| match word.as_str() {
         "OK" => Some(LastRun { at, ok: true, text }),
-        "FAILED" | "DAMAGED" | "COPYFAILED" | "CLEANFAILED" => Some(LastRun { at, ok: false, text }),
+        "FAILED" | "DAMAGED" | "COPYFAILED" | "CLEANFAILED" => Some(LastRun { at, ok: false, text: strip_tag(&text).to_string() }),
         _ => None,
     })
 }
 
-/// The newest lines of the log, oldest first: time, word, text.
+/// The newest lines of the log, oldest first: time, word, text. Reads `.old` tail when the current log just rotated.
 fn log_lines(dir: &Path) -> Vec<(u64, String, String)> {
     use std::io::{Read, Seek, SeekFrom};
     // the end of the file is enough, and the log may be a megabyte
     const END: u64 = 64 * 1024;
-    let read = || -> std::io::Result<Vec<u8>> {
-        let mut f = fs::File::open(dir.join(LOG_FILE))?;
-        let len = f.metadata()?.len();
-        f.seek(SeekFrom::Start(len.saturating_sub(END)))?;
+    let tail = |path: PathBuf, max: u64| -> Vec<u8> {
+        let Ok(mut f) = fs::File::open(path) else { return Vec::new() };
+        let Ok(len) = f.metadata().map(|m| m.len()) else { return Vec::new() };
+        let _ = f.seek(SeekFrom::Start(len.saturating_sub(max)));
         let mut buf = Vec::new();
-        f.take(END).read_to_end(&mut buf)?;
-        Ok(buf)
+        let _ = f.take(max).read_to_end(&mut buf);
+        buf
     };
-    let buf = read().unwrap_or_default();
+    let cur = tail(dir.join(LOG_FILE), END);
+    let buf = if (cur.len() as u64) < END {
+        let mut old = tail(dir.join("carryall-auto.log.old"), END - cur.len() as u64);
+        if !old.is_empty() && !old.ends_with(b"\n") {
+            old.push(b'\n');
+        }
+        old.extend_from_slice(&cur);
+        old
+    } else {
+        cur
+    };
     String::from_utf8_lossy(&buf)
         .lines()
         .filter_map(|l| {
@@ -587,7 +651,7 @@ mod tests {
     #[test]
     fn names_and_stamps() {
         assert!(valid_name("laptop-docs_2") && valid_name("a.b"));
-        for bad in ["", ".hidden", "a b", "a/b", "a\\b", "..", "x;y", &"x".repeat(61)] {
+        for bad in ["", ".hidden", "-daily", "--all", "a b", "a/b", "a\\b", "..", "x;y", &"x".repeat(61)] {
             assert!(!valid_name(bad), "{bad:?}");
         }
         assert_eq!(core::stamp_utc(0), "19700101T000000Z");
@@ -694,7 +758,7 @@ mod tests {
 
         // a source folder that is gone (an unplugged drive) is a failure, not an empty backup
         let gone = root.join("USB-drive");
-        let e = run(&opts(&dir, vec![src.clone(), gone.clone()]), None, &job()).err().expect("a missing source must fail").to_string();
+        let e = run(&opts(&dir, vec![src.clone(), gone.clone()]), None, &job()).expect_err("a missing source must fail").to_string();
         assert!(e.contains("was not found") && e.contains("Nothing was backed up"), "{e}");
         assert!(newest_previous(&dir, "pc").is_none(), "no archive is made");
         assert!(log_of(&dir).contains(" FAILED The folder"), "{}", log_of(&dir));
@@ -702,12 +766,12 @@ mod tests {
         // folders that exist but hold nothing (a drive that is not mounted) are one too
         let empty = root.join("mountpoint");
         fs::create_dir_all(&empty).unwrap();
-        let e = run(&opts(&dir, vec![empty]), None, &job()).err().expect("empty sources must fail").to_string();
+        let e = run(&opts(&dir, vec![empty]), None, &job()).expect_err("empty sources must fail").to_string();
         assert!(e.contains("all empty"), "{e}");
 
         // a backup folder whose parent is missing is not created from scratch
         let below_missing = root.join("not-mounted").join("backups");
-        let e = run(&opts(&below_missing, vec![src.clone()]), None, &job()).err().expect("a missing parent must fail").to_string();
+        let e = run(&opts(&below_missing, vec![src.clone()]), None, &job()).expect_err("a missing parent must fail").to_string();
         assert!(e.contains("backup drive") && !root.join("not-mounted").exists(), "{e}");
         // ...but the last folder is created when its parent is there
         let fresh = root.join("fresh");
@@ -780,5 +844,36 @@ mod tests {
         fs::File::options().write(true).open(notified_marker(&base, dir)).unwrap().set_modified(old).unwrap();
         assert!(should_notify(&base, dir));
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn multiple_schedules_in_one_folder_keep_damage_and_verify_separate() {
+        let d = tmp("multi-sched");
+        let src = d.join("Docs");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("a.txt"), b"one").unwrap();
+        let bk = d.join("bk");
+        fs::create_dir_all(&bk).unwrap();
+        // Make a real docs backup so newest_previous finds it
+        let docs_arc = bk.join("docs-20260101T000000Z.tar.zst");
+        core::backup(&BackupOptions { sources: vec![Source { label: "Docs".into(), path: src.clone(), excludes: vec![] }], out: docs_arc, password: None, level: 1, excludes: vec![], apps: None, base: None }, &job()).unwrap();
+        let now = core::now_unix();
+        // docs was DAMAGED, then photos succeeded and was VERIFIED; docs must still make a full backup and still be due for verify
+        let log = format!(
+            "{t1} OK docs-20260101T000000Z.tar.zst — 1 file (3 B) saved.\n\
+             {t1} DAMAGED [docs] The newest backup failed its check\n\
+             {t2} OK photos-20260101T010000Z.tar.zst — 1 file (3 B) saved.\n\
+             {t2} VERIFIED [photos] All 1 files match.\n",
+            t1 = core::stamp_utc(now - 3600),
+            t2 = core::stamp_utc(now - 60),
+        );
+        fs::write(bk.join(LOG_FILE), log).unwrap();
+        let mut o = opts(&bk, vec![src]);
+        o.name = "docs".into();
+        let (base, why) = choose_base(&o, None);
+        assert!(base.is_none() && why.contains("damaged"), "docs must not build on its own damaged backup after photos ran: {base:?} {why}");
+        assert!(verify_due(&bk, "docs", 7), "docs verification must not be starved by photos");
+        assert!(!verify_due(&bk, "photos", 7), "photos was just verified");
+        let _ = fs::remove_dir_all(&d);
     }
 }

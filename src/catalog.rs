@@ -210,6 +210,12 @@ impl Catalog {
                 for cand in p.candidates() {
                     let base = cand.split_whitespace().next().unwrap_or("").to_lowercase();
                     c.by_pkg.entry((m.clone(), base.clone())).or_insert(i);
+                    // Scoop entries often include a bucket prefix ("extras/vscode"); index the bare name too.
+                    if m == "scoop"
+                        && let Some((_, bare)) = base.split_once('/')
+                    {
+                        c.by_pkg.entry((m.clone(), bare.to_string())).or_insert(i);
+                    }
                     if m == "winget" {
                         c.by_family.entry(family(&base)).or_insert(i);
                     }
@@ -240,11 +246,10 @@ impl Catalog {
         if let Some(&i) = self.by_pkg.get(&(src.to_string(), id.clone())) {
             return Some(&self.entries[i]);
         }
-        if src == "winget" {
-            if let Some(&i) = self.by_family.get(&family(&id)) {
+        if src == "winget"
+            && let Some(&i) = self.by_family.get(&family(&id)) {
                 return Some(&self.entries[i]);
             }
-        }
         // A distro may name a package like another manager's (e.g. "firefox" in apt and snap).
         if !matches!(src, "winget" | "registry" | "choco" | "scoop") {
             for m in ["apt", "dnf", "pacman", "aur", "zypper", "apk", "xbps", "nix", "snap", "flatpak"] {
@@ -292,7 +297,7 @@ fn validate_user_entry(e: &Entry) -> Result<(), String> {
         if cands.is_empty() || cands.len() > 6 {
             return Err(format!("{m}: give between 1 and 6 package names"));
         }
-        if let Some(bad) = cands.iter().find(|c| !crate::plan::is_safe_pkg(c)) {
+        if let Some(bad) = cands.iter().find(|c| !crate::plan::is_safe_pkg_for(m, c)) {
             return Err(format!("{m}: {bad:?} is not a safe package name"));
         }
     }
@@ -333,7 +338,7 @@ pub fn expand_config(path: &str) -> Option<PathBuf> {
     let mut p = base;
     let mut any = false;
     for seg in parts {
-        if seg.is_empty() || seg == "." || seg == ".." || seg.contains(['\\', ':']) {
+        if seg.is_empty() || seg == "." || seg == ".." || seg.contains(['\\', ':', '`']) || seg.chars().any(char::is_control) {
             return None;
         }
         p.push(seg);
@@ -443,7 +448,7 @@ mod tests {
     fn settings_folders_are_expanded_safely() {
         assert!(expand_config("{config}/Code/User").is_some_and(|p| p.ends_with("Code/User") || p.ends_with("Code\\User")));
         assert!(expand_config("{home}/.vim").is_some());
-        for bad in ["/etc", "C:/Users", "{home}", "{home}/../x", "{home}/a/../b", "{config}//x", "{unknown}/x", "{config}/a\\b", "{config}/c:d", ""] {
+        for bad in ["/etc", "C:/Users", "{home}", "{home}/../x", "{home}/a/../b", "{config}//x", "{unknown}/x", "{config}/a\\b", "{config}/c:d", "{config}/a`b", "{config}/a\nb", ""] {
             assert!(expand_config(bad).is_none(), "{bad:?}");
         }
         assert!(get().entries.iter().filter(|e| !e.config.is_empty()).count() >= 10);
@@ -477,6 +482,8 @@ mod tests {
         assert_eq!(c.lookup(&a("wireshark-qt", "wireshark-qt", "pacman")).unwrap().id, "wireshark");
         assert_eq!(c.lookup(&a("vim-enhanced", "vim-enhanced", "dnf")).unwrap().id, "vim");
         assert_eq!(c.lookup(&a("visual-studio-code", "cask:visual-studio-code", "brew")).unwrap().id, "vscode");
+        assert_eq!(c.lookup(&a("vscode", "extras/vscode", "scoop")).unwrap().id, "vscode");
+        assert_eq!(c.lookup(&a("vscode", "vscode", "scoop")).unwrap().id, "vscode");
         assert!(c.lookup(&a("libfoo-dev", "libfoo-dev", "apt")).is_none());
     }
 }

@@ -31,8 +31,8 @@ impl Tree {
         let mut dirs: HashMap<String, usize> = HashMap::new();
         for e in &m.entries {
             let mut at = 0;
-            nodes[0].files += 1;
-            nodes[0].bytes += e.size;
+            nodes[0].files = nodes[0].files.saturating_add(1);
+            nodes[0].bytes = nodes[0].bytes.saturating_add(e.size);
             for (end, _) in e.path.match_indices('/') {
                 let path = &e.path[..end];
                 at = match dirs.get(path) {
@@ -45,8 +45,8 @@ impl Tree {
                         i
                     }
                 };
-                nodes[at].files += 1;
-                nodes[at].bytes += e.size;
+                nodes[at].files = nodes[at].files.saturating_add(1);
+                nodes[at].bytes = nodes[at].bytes.saturating_add(e.size);
             }
             let i = nodes.len();
             nodes.push(Node { name: e.path.rsplit('/').next().unwrap_or(&e.path).into(), path: e.path.clone(), parent: at, children: Vec::new(), dir: false, files: 1, bytes: e.size });
@@ -103,7 +103,7 @@ impl Ticks {
     }
 
     fn totals(&self, t: &Tree) -> (u64, u64) {
-        self.0.iter().fold((0, 0), |a, &i| (a.0 + t.nodes[i].files, a.1 + t.nodes[i].bytes))
+        self.0.iter().fold((0u64, 0u64), |a, &i| (a.0.saturating_add(t.nodes[i].files), a.1.saturating_add(t.nodes[i].bytes)))
     }
 }
 
@@ -125,11 +125,12 @@ const FOUND_MAX: usize = 2000;
 
 impl Browser {
     pub fn load(&mut self, ctx: &Context, path: std::path::PathBuf, password: Option<String>) {
+        let password = password.map(zeroize::Zeroizing::new);
         let (tx, rx) = channel();
         self.rx = Some(rx);
         let c = ctx.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(core::read_manifest(&path, password.as_deref()).map(|m| Tree::new(&m)).map_err(|e| format!("{e:#}")));
+            let _ = tx.send(core::read_manifest(&path, password.as_deref().map(String::as_str)).map(|m| Tree::new(&m)).map_err(|e| format!("{e:#}")));
             c.request_repaint();
         });
     }
@@ -186,7 +187,7 @@ impl Browser {
             });
             return;
         };
-        widgets::text_input_w(ui, &mut self.find, "Find a file by name", false, ui.available_width() - 22.0);
+        widgets::text_input_w(ui, &mut self.find, "Find a file by name", false, (ui.available_width() - 22.0).max(120.0));
         let find = self.find.trim().to_lowercase();
         if self.found.0 != find {
             let hits = if find.is_empty() { Vec::new() } else { (1..t.nodes.len()).filter(|&i| t.nodes[i].name.to_lowercase().contains(&find)).take(FOUND_MAX).collect() };
@@ -203,7 +204,7 @@ impl Browser {
                         ui.label(RichText::new("/").color(p.faint));
                     }
                     let name = if i == 0 { "Backup" } else { t.nodes[i].name.as_str() };
-                    let text = RichText::new(util::truncate_end(name, 40)).font(theme::font_sb(13.0)).color(if i == self.at { p.text } else { p.accent_text });
+                    let text = RichText::new(util::truncate_end(&crate::cli::printable(name), 40)).font(theme::font_sb(13.0)).color(if i == self.at { p.text } else { p.accent_text });
                     if ui.add(egui::Label::new(text).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         open = Some(i);
                     }

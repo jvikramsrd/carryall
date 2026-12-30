@@ -12,7 +12,7 @@ impl App {
         let hist = &self.settings.history;
         let latest = hist.first().cloned();
         let greeting = if latest.is_some() { "Overview" } else { "Welcome to Carryall" };
-        widgets::page_header(ui, greeting, "Your files and your app list, ready to move between Windows and Linux.");
+        widgets::page_header(ui, greeting, "Your files and your app list, ready to move between Windows and Linux");
 
         let mut go: Option<Page> = None;
 
@@ -96,7 +96,7 @@ impl App {
         let free = self.backup.free(&self.settings);
         let tight = low.is_some();
         ui.columns(3, |c| {
-            widgets::stat_card(&mut c[0], Icon::Archive, "Backups", &hist.len().to_string(), &format!("{} in total", core::human(stored)), Tone::Accent);
+            widgets::stat_card(&mut c[0], Icon::Archive, "Backups", &hist.len().to_string(), &format!("{} in total", core::human(stored)), Tone::Neutral);
             widgets::stat_card(
                 &mut c[1],
                 Icon::ShieldCheck,
@@ -111,7 +111,8 @@ impl App {
                 "Free space",
                 &free.map(core::human).unwrap_or_else(|| "Unknown".into()),
                 if free.is_none() { "The backup folder can't be read now" } else if tight { "Getting low on the backup drive" } else { "On the backup drive" },
-                if tight { Tone::Warn } else { Tone::Accent },
+                // green here would mean nothing: free space is only worth a colour when it runs out
+                if tight { Tone::Warn } else { Tone::Neutral },
             );
         });
 
@@ -145,10 +146,14 @@ impl App {
                     }
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| {
-                            ui.set_max_width(ui.available_width() - 190.0); // the badges
+                            ui.set_max_width((ui.available_width() - 150.0).max(120.0)); // the one status badge
                             ui.spacing_mut().item_spacing.y = 0.0;
                             ui.label(RichText::new(util::date(h.created_unix)).font(theme::font_sb(14.0)).color(p.text));
-                            ui.label(RichText::new(if h.files == 0 { format!("{} · {}", h.title(), core::human(h.archive_bytes)) } else { format!("{} · {} · {}", h.title(), core::count_files(h.files), core::human(h.archive_bytes)) }).size(12.5).color(p.muted));
+                            let mut meta = if h.files == 0 { format!("{} · {}", h.title(), core::human(h.archive_bytes)) } else { format!("{} · {} · {}", h.title(), core::count_files(h.files), core::human(h.archive_bytes)) };
+                            if h.encrypted {
+                                meta.push_str(" · Encrypted");
+                            }
+                            ui.label(RichText::new(meta).size(12.5).color(p.muted));
                         });
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             match h.verify_ok {
@@ -156,9 +161,6 @@ impl App {
                                 Some(false) => widgets::badge_i(ui, Icon::Alert, "Damaged", Tone::Err),
                                 None => widgets::badge(ui, "Not checked", Tone::Neutral),
                             };
-                            if h.encrypted {
-                                widgets::badge_i(ui, Icon::Lock, "Encrypted", Tone::Neutral);
-                            }
                         });
                     });
                 }

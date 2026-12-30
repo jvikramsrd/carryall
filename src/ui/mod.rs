@@ -143,6 +143,7 @@ pub struct App {
     history: history::State,
     finder: history::Finder,
     pending_go: Option<Page>,
+    spot_rx: Option<Receiver<crate::drives::Spot>>,
     shortcuts_open: bool,
     licenses_open: bool,
     demo: Option<demo::Demo>,
@@ -193,6 +194,7 @@ impl App {
             history: history::State::default(),
             finder: history::Finder::default(),
             pending_go: None,
+            spot_rx: None,
             shortcuts_open: false,
             licenses_open: false,
             demo,
@@ -253,7 +255,7 @@ impl App {
         let c = ctx.clone();
         std::thread::spawn(move || {
             let msg = match f(&job) {
-                Ok(r) => Msg::Done(r),
+                Ok(r) => Msg::Done(Box::new(r)),
                 Err(e) => Msg::Failed(format!("{e:#}")),
             };
             let _ = job.tx.send(msg);
@@ -275,6 +277,17 @@ impl App {
     }
 
     fn poll(&mut self, ctx: &Context) {
+        if let Some(rx) = &self.spot_rx {
+            match rx.try_recv() {
+                Ok(spot) => {
+                    self.spot_rx = None;
+                    self.settings.last_spot = Some(spot);
+                    self.save();
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(_) => self.spot_rx = None,
+            }
+        }
         let mut outcome: Option<Result<Report, String>> = None;
         if let Some(run) = &mut self.running {
             loop {
@@ -285,7 +298,7 @@ impl App {
                             run.log.remove(0);
                         }
                     }
-                    Ok(Msg::Done(r)) => outcome = Some(Ok(r)),
+                    Ok(Msg::Done(r)) => outcome = Some(Ok(*r)),
                     Ok(Msg::Failed(e)) => outcome = Some(Err(e)),
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => {
@@ -305,13 +318,13 @@ impl App {
                 run.speed = if run.speed == 0.0 { inst } else { run.speed * 0.6 + inst * 0.4 };
                 run.last = (Instant::now(), done);
             }
-            ctx.request_repaint_after(std::time::Duration::from_millis(33));
+            let interval = if run.kind == Kind::Connect { 250 } else { 100 };
+            ctx.request_repaint_after(std::time::Duration::from_millis(interval));
         }
-        if let Some(res) = outcome {
-            if let Some(run) = self.running.take() {
+        if let Some(res) = outcome
+            && let Some(run) = self.running.take() {
                 self.finish(ctx, run, res);
             }
-        }
     }
 
     fn finish(&mut self, ctx: &Context, run: Running, res: Result<Report, String>) {
@@ -324,7 +337,14 @@ impl App {
         match res {
             Ok(rep) => {
                 if let Some(rec) = rep.record.clone() {
-                    self.settings.last_spot = Some(crate::drives::at(&rec.path));
+                    let path = rec.path.clone();
+                    let (tx, rx) = channel();
+                    let c = ctx.clone();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(crate::drives::at(&path));
+                        c.request_repaint();
+                    });
+                    self.spot_rx = Some(rx);
                     self.settings.record_backup(rec);
                     self.save();
                 }
@@ -335,12 +355,11 @@ impl App {
                     self.save();
                 }
                 self.copies.refresh();
-                if run.kind == Kind::Verify {
-                    if let Some(a) = &run.archive {
+                if run.kind == Kind::Verify
+                    && let Some(a) = &run.archive {
                         self.settings.record_verify(a, true);
                         self.save();
                     }
-                }
                 self.toast(ctx, Tone::Ok, rep.title.clone());
                 self.result = Some(ResultCard {
                     ok: true,
@@ -357,12 +376,11 @@ impl App {
             }
             Err(e) => {
                 let cancelled = e == "Cancelled";
-                if run.kind == Kind::Verify && !cancelled {
-                    if let Some(a) = &run.archive {
+                if run.kind == Kind::Verify && !cancelled
+                    && let Some(a) = &run.archive {
                         self.settings.record_verify(a, false);
                         self.save();
                     }
-                }
                 self.toast(ctx, if cancelled { Tone::Warn } else { Tone::Err }, if cancelled { "Cancelled".to_string() } else { format!("{} failed", run.title) });
                 self.result = Some(ResultCard {
                     ok: false,
@@ -387,7 +405,11 @@ impl App {
             let nums = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8].map(|k| i.key_pressed(k));
             (i.modifiers.command, nums, i.key_pressed(Key::F1), i.key_pressed(Key::Escape))
         });
-        if self.busy() {
+        if self.busy() || self.restore.has_preview() || self.shortcuts_open || self.licenses_open {
+            if esc && !self.busy() {
+                self.shortcuts_open = false;
+                self.licenses_open = false;
+            }
             return;
         }
         if cmd {
@@ -439,19 +461,18 @@ impl App {
         let mut pick: Option<Page> = None;
         ui.vertical_centered(|ui| {
             let picture = ui.available_height() > 420.0; // a very low window needs the room for the buttons
-            ui.add_space((ui.available_height() / 2.0 - if picture { 165.0 } else { 110.0 }).max(24.0));
+            ui.add_space((ui.available_height() / 2.0 - if picture { 150.0 } else { 100.0 }).max(24.0));
             if picture {
                 widgets::journey(ui);
-                ui.add_space(14.0);
+                ui.add_space(16.0);
             }
             ui.label(RichText::new("Carryall").font(theme::font_h(40.0)).color(p.text));
-            ui.label(RichText::new("Keeps your files safe, and brings them along to a new computer.").size(15.0).color(p.muted));
-            ui.label(RichText::new("What would you like to do?").size(15.0).color(p.muted));
-            ui.add_space(28.0);
-            let width = 2.0 * 180.0 + 14.0;
-            ui.allocate_ui(vec2(width, 34.0), |ui| {
+            ui.label(RichText::new("Keeps your files safe, and brings them along to a new computer").size(15.0).color(p.muted));
+            ui.add_space(24.0);
+            let width = 2.0 * 180.0 + 12.0;
+            ui.allocate_ui(vec2(width, 48.0), |ui| {
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 14.0;
+                    ui.spacing_mut().item_spacing.x = 12.0;
                     if widgets::button_w(ui, "Back up", Btn::Primary, Icon::Backup, 180.0).clicked() {
                         pick = Some(Page::Backup);
                     }
@@ -460,7 +481,7 @@ impl App {
                     }
                 });
             });
-            ui.add_space(10.0);
+            ui.add_space(12.0);
             ui.label(RichText::new("Back up saves your files somewhere safe. Restore brings them back from a backup you made.").size(13.0).color(p.muted));
         });
         if let Some(page) = pick {
@@ -485,17 +506,20 @@ impl App {
                 });
             }
         });
-        ui.add_space(18.0);
+        ui.add_space(20.0);
+        // Navigation is the densest part of the app: rows sit close together, and a section
+        // caption sits nearer its own items than the section above it, so each group reads as one.
+        ui.spacing_mut().item_spacing.y = 4.0;
         for (n, page) in Page::ALL.into_iter().enumerate() {
             // what people come for, then looking after the backups, then the rest
-            if let Some(caption) = [(4, "TOOLS"), (7, "APP")].iter().find(|c| c.0 == n).map(|c| c.1) {
-                ui.add_space(10.0);
+            if let Some(caption) = [(4, "Tools"), (7, "App")].iter().find(|c| c.0 == n).map(|c| c.1) {
+                ui.add_space(16.0);
                 if compact {
                     widgets::divider(ui);
                 } else {
                     ui.horizontal(|ui| {
                         ui.add_space(8.0);
-                        ui.label(RichText::new(caption).font(theme::font_sb(10.5)).color(p.faint));
+                        ui.label(RichText::new(caption).font(theme::font_sb(11.5)).color(p.faint));
                     });
                 }
             }
@@ -531,7 +555,7 @@ impl App {
 
     fn nav_item(&mut self, ui: &mut Ui, ctx: &Context, page: Page, n: usize, compact: bool) {
         let p = theme::pal(ui);
-        let size = vec2(ui.available_width(), if compact { 50.0 } else { 38.0 });
+        let size = vec2(ui.available_width(), if compact { 52.0 } else { 36.0 });
         let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
         let sel = self.page == page;
         let t_sel = ctx.animate_bool_with_time(resp.id.with("sel"), sel, 0.18);
@@ -658,18 +682,16 @@ impl App {
         });
         ui.add_space(4.0);
         let path = r.path.clone();
-        if reveal {
-            if let Some(p) = &path {
+        if reveal
+            && let Some(p) = &path {
                 util::reveal(p);
             }
-        }
-        if reveal_list {
-            if let Some(p) = self.result.as_ref().and_then(|r| r.app_list.clone()) {
+        if reveal_list
+            && let Some(p) = self.result.as_ref().and_then(|r| r.app_list.clone()) {
                 util::reveal(&p);
             }
-        }
-        if verify {
-            if let Some(p) = path {
+        if verify
+            && let Some(p) = path {
                 if core::is_encrypted(&p) {
                     // The password was never kept: ask for it on the Verify page.
                     self.verify.pick.set(ctx, p);
@@ -678,7 +700,6 @@ impl App {
                     self.start_verify(ctx, p, None, Vec::new());
                 }
             }
-        }
         if dismiss {
             self.result = None;
         }
@@ -714,7 +735,7 @@ impl App {
         let mut do_cancel = false;
         egui::Modal::new(Id::unique("job_modal")).backdrop_color(Color32::from_black_alpha(if p.dark { 170 } else { 100 })).show(ctx, |ui| {
             Frame::new().inner_margin(Margin::same(10)).show(ui, |ui| {
-            ui.set_width(440.0);
+            ui.set_width((ctx.content_rect().width() - 80.0).clamp(240.0, 440.0));
             ui.spacing_mut().item_spacing.y = 8.0;
             ui.horizontal(|ui| {
                 let (r, _) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
@@ -772,7 +793,7 @@ impl App {
         let rows: [(&str, &str); 7] = [("Ctrl + 1 … 8", "Switch page"), ("Ctrl + plus / minus", "Larger or smaller text"), ("F1", "Show or hide this help"), ("Esc", "Close dialogs"), ("Tab / Shift + Tab", "Move between controls"), ("Space / Enter", "Press the focused button"), ("Drop a file or folder", "Open a backup, an app list, or add a folder")];
         let m = egui::Modal::new(Id::unique("shortcuts")).show(ctx, |ui| {
             Frame::new().inner_margin(Margin::same(10)).show(ui, |ui| {
-            ui.set_width(400.0);
+            ui.set_width((ctx.content_rect().width() - 80.0).clamp(240.0, 400.0));
             ui.label(RichText::new("Keyboard shortcuts").font(theme::font_h(19.0)).color(p.text));
             ui.add_space(6.0);
             for (k, d) in rows {
@@ -836,7 +857,7 @@ impl App {
         let screen = ctx.content_rect();
         let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, Id::unique("drop_layer")));
         painter.rect_filled(screen, 0.0, Color32::from_black_alpha(120).gamma_multiply(t));
-        let box_r = egui::Rect::from_center_size(screen.center(), vec2(420.0, 190.0));
+        let box_r = egui::Rect::from_center_size(screen.center(), vec2((screen.width() - 60.0).clamp(240.0, 420.0), 190.0));
         painter.rect(box_r, CornerRadius::same(18), p.card.gamma_multiply(t), Stroke::new(2.0, p.accent.gamma_multiply(t)), egui::StrokeKind::Inside);
         icons::paint(&painter, egui::Rect::from_center_size(pos2(box_r.center().x, box_r.top() + 62.0), vec2(40.0, 40.0)), Icon::Archive, p.accent.gamma_multiply(t), p.card);
         painter.text(pos2(box_r.center().x, box_r.top() + 112.0), Align2::CENTER_CENTER, "Drop to open", theme::font_h(21.0), p.text.gamma_multiply(t));
@@ -891,10 +912,16 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         self.apply_theme(&ctx);
         self.poll(&ctx);
-        let (a, b, c, d) = (self.apps.poll(&ctx), self.backup.poll(&ctx, &self.settings), self.restore.poll(ctx.clone()), self.verify.poll());
-        let e = matches!(self.page, Page::Home | Page::Backup | Page::Copies) && self.selftest.is_none() && self.copies.poll(&ctx, &self.settings);
+        let welcomed = self.settings.welcomed || !self.settings.history.is_empty();
+        let (a, b, c, d) = (
+            self.apps.poll(&ctx),
+            self.backup.poll(&ctx, &self.settings, welcomed && matches!(self.page, Page::Home | Page::Backup), welcomed && self.page == Page::Backup),
+            self.restore.poll(ctx.clone()),
+            self.verify.poll(),
+        );
+        let e = welcomed && matches!(self.page, Page::Home | Page::Backup | Page::Copies) && self.selftest.is_none() && self.copies.poll(&ctx, &self.settings);
         // not before the first-start question is answered, or finding something would take the screen away
-        if (self.settings.welcomed || !self.settings.history.is_empty()) && matches!(self.page, Page::Home | Page::History) && self.demo.is_none() && self.selftest.is_none() && self.finder.poll(&ctx, &mut self.settings) {
+        if welcomed && matches!(self.page, Page::Home | Page::History) && self.demo.is_none() && self.selftest.is_none() && self.finder.poll(&ctx, &mut self.settings) {
             let _ = self.settings.save();
             ctx.request_repaint();
         }

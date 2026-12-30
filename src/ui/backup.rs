@@ -11,8 +11,9 @@ use eframe::egui::{self, Align, Context, Layout, RichText, Ui};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::Arc;
+use zeroize::{Zeroize, Zeroizing};
 
 struct Est {
     epoch: u64,
@@ -46,10 +47,15 @@ pub struct State {
     free_at: Option<std::time::Instant>,
     /// Screenshots show a made-up number.
     free_fixed: bool,
+    /// Cached result of `secrets::label_of(&path)` so we don't call `fs::canonicalize` every frame.
+    secret_cache: HashMap<PathBuf, bool>,
 }
 
-fn is_secret(s: &SavedSource) -> bool {
-    crate::secrets::is_label(&s.label) || crate::secrets::label_of(&s.path).is_some()
+impl Drop for State {
+    fn drop(&mut self) {
+        self.pw.zeroize();
+        self.pw2.zeroize();
+    }
 }
 
 impl State {
@@ -75,7 +81,20 @@ impl State {
             free_rx: None,
             free_at: None,
             free_fixed: false,
+            secret_cache: HashMap::new(),
         }
+    }
+
+    pub fn clear_pw(&mut self) {
+        self.pw.zeroize();
+        self.pw2.zeroize();
+    }
+
+    fn is_secret(&mut self, s: &SavedSource) -> bool {
+        if crate::secrets::is_label(&s.label) {
+            return true;
+        }
+        *self.secret_cache.entry(s.path.clone()).or_insert_with(|| crate::secrets::label_of(&s.path).is_some())
     }
 
     pub fn demo_free(&mut self, dir: PathBuf, room: Room) {
@@ -99,15 +118,22 @@ impl State {
     }
 
     fn poll_free(&mut self, ctx: &Context, s: &Settings) -> bool {
-        if let Some(Ok(f)) = self.free_rx.as_ref().map(|rx| rx.try_recv()) {
-            self.free = Some(f);
-            self.free_rx = None;
-            return true;
+        match self.free_rx.as_ref().map(|rx| rx.try_recv()) {
+            Some(Ok(f)) => {
+                self.free = Some(f);
+                self.free_rx = None;
+                self.free_at = Some(std::time::Instant::now());
+                return true;
+            }
+            Some(Err(TryRecvError::Disconnected)) => {
+                self.free_rx = None;
+                self.free_at = Some(std::time::Instant::now());
+            }
+            _ => {}
         }
         let Some(dir) = s.out_dir.clone().filter(|_| !self.free_fixed) else { return false };
         let old = self.free.as_ref().is_none_or(|f| f.0 != dir) || self.free_at.is_none_or(|t| t.elapsed().as_secs() >= 10);
         if old && self.free_rx.is_none() {
-            self.free_at = Some(std::time::Instant::now());
             let (tx, rx) = channel();
             self.free_rx = Some(rx);
             let c = ctx.clone();
@@ -120,9 +146,10 @@ impl State {
         false
     }
 
-    /// Collect finished folder-size scans and start the ones still missing. True if anything changed.
-    pub fn poll(&mut self, ctx: &Context, s: &Settings) -> bool {
-        let mut changed = self.poll_free(ctx, s);
+    /// Collect finished folder-size scans and start missing ones (only when `scan_folders` is true, so launching
+    /// directly to Welcome/Restore doesn't walk all 6 home folders). True if anything changed.
+    pub fn poll(&mut self, ctx: &Context, s: &Settings, poll_free: bool, scan_folders: bool) -> bool {
+        let mut changed = poll_free && self.poll_free(ctx, s);
         let key = s.excludes.join("\n");
         if key != self.ex_key {
             // Exclusions changed: every estimate is stale.
@@ -141,19 +168,21 @@ impl State {
                 changed = true;
             }
         }
-        for src in s.sources.iter().filter(|x| x.on) {
-            if self.est.contains_key(&src.path) || self.pending.contains(&src.path) {
-                continue;
-            }
-            self.pending.insert(src.path.clone());
-            let (tx, cancel, epoch, path, excl, c) = (self.tx.clone(), self.cancel.clone(), self.epoch, src.path.clone(), s.excludes.iter().chain(&src.excludes).cloned().collect::<Vec<_>>(), ctx.clone());
-            std::thread::spawn(move || {
-                let (files, bytes) = core::scan_folder(&path, &excl, &cancel);
-                if !cancel.load(Ordering::Relaxed) {
-                    let _ = tx.send(Est { epoch, path, files, bytes });
-                    c.request_repaint();
+        if scan_folders {
+            for src in s.sources.iter().filter(|x| x.on) {
+                if self.est.contains_key(&src.path) || self.pending.contains(&src.path) {
+                    continue;
                 }
-            });
+                self.pending.insert(src.path.clone());
+                let (tx, cancel, epoch, path, excl, c) = (self.tx.clone(), self.cancel.clone(), self.epoch, src.path.clone(), s.excludes.iter().chain(&src.excludes).cloned().collect::<Vec<_>>(), ctx.clone());
+                std::thread::spawn(move || {
+                    let (files, bytes) = core::scan_folder(&path, &excl, &cancel);
+                    if !cancel.load(Ordering::Relaxed) {
+                        let _ = tx.send(Est { epoch, path, files, bytes });
+                        c.request_repaint();
+                    }
+                });
+            }
         }
         changed
     }
@@ -201,26 +230,29 @@ impl App {
 
         // ---- folders, then keys and app data
         let mut remove: Option<usize> = None;
+        let mut sources_changed = false;
         let mut go_settings = false;
+        let secret_flags: Vec<bool> = self.settings.sources.iter().map(|s| self.backup.is_secret(s)).collect();
         widgets::card(ui, |ui| {
             widgets::card_title(ui, Icon::Folder, "Folders", None);
-            let rows: Vec<usize> = (0..self.settings.sources.len()).filter(|&i| !is_secret(&self.settings.sources[i])).collect();
-            self.source_rows(ui, &rows, &mut remove);
+            let rows: Vec<usize> = (0..self.settings.sources.len()).filter(|&i| !secret_flags[i]).collect();
+            sources_changed |= self.source_rows(ui, &rows, &mut remove);
             ui.add_space(4.0);
-            if widgets::button_i(ui, "Add a folder…", Btn::Secondary, true, Some(Icon::Plus)).clicked() {
-                if let Some(f) = rfd::FileDialog::new().pick_folder() {
+            if widgets::button_i(ui, "Add a folder…", Btn::Secondary, true, Some(Icon::Plus)).clicked()
+                && let Some(f) = rfd::FileDialog::new().pick_folder() {
                     self.backup.add_folder(&mut self.settings, f);
                     let _ = self.settings.save();
                 }
-            }
         });
-        let keys: Vec<usize> = (0..self.settings.sources.len()).filter(|&i| is_secret(&self.settings.sources[i])).collect();
+        let keys: Vec<usize> = (0..self.settings.sources.len()).filter(|&i| secret_flags[i]).collect();
         if !keys.is_empty() {
             let on: Vec<&str> = keys.iter().map(|&i| &self.settings.sources[i]).filter(|s| s.on).map(|s| s.label.trim_start_matches("Keys - ")).collect();
             let summary = if on.is_empty() { "SSH, GPG, Claude and other logins. None ticked; they are only saved encrypted.".to_string() } else { format!("Ticked: {}. Saved encrypted only.", on.join(", ")) };
             let before = on.len();
             let mut open = self.backup.open_keys;
-            widgets::fold(ui, Icon::Key, "Keys and app data", &summary, &mut open, |ui| self.source_rows(ui, &keys, &mut remove));
+            widgets::fold(ui, Icon::Key, "Keys and app data", &summary, &mut open, |ui| {
+                sources_changed |= self.source_rows(ui, &keys, &mut remove);
+            });
             self.backup.open_keys = open;
             // ticking a key switches the password on, so it is asked for right away
             if keys.iter().filter(|&&i| self.settings.sources[i].on).count() > before {
@@ -229,6 +261,9 @@ impl App {
         }
         if let Some(i) = remove {
             self.settings.sources.remove(i);
+            sources_changed = true;
+        }
+        if sources_changed {
             self.save();
         }
 
@@ -331,6 +366,9 @@ impl App {
         // ---- protection & options
         widgets::card(ui, |ui| {
             if widgets::switch_row(ui, "Encrypt with a password", "Recommended if the file will leave this computer. There is no way to recover a forgotten password.", &mut self.backup.encrypt) {
+                if !self.backup.encrypt {
+                    self.backup.clear_pw();
+                }
                 self.settings.encrypt_default = self.backup.encrypt;
                 let _ = self.settings.save();
             }
@@ -422,12 +460,14 @@ impl App {
         }
     }
 
-    fn source_rows(&mut self, ui: &mut Ui, rows: &[usize], remove: &mut Option<usize>) {
+    fn source_rows(&mut self, ui: &mut Ui, rows: &[usize], remove: &mut Option<usize>) -> bool {
         let p = theme::pal(ui);
+        let mut changed = false;
         for (n, &i) in rows.iter().enumerate() {
             let s = &mut self.settings.sources[i];
             ui.horizontal(|ui| {
                 let r = widgets::checkbox(ui, &mut s.on);
+                changed |= r.changed();
                 widgets::ticked(&r, s.on, s.label.trim_start_matches("Keys - "));
                 widgets::folder_tile(ui, icons::for_folder(&s.label), s.on);
                 // what is left beside the size on the right
@@ -444,7 +484,8 @@ impl App {
                     if s.on {
                         match self.backup.est.get(&s.path) {
                             Some((f, b)) => {
-                                ui.label(RichText::new(format!("{} · {}", core::count_files(*f), core::human(*b))).size(12.5).color(p.muted));
+                                // a column of figures down the right of the list: the mono face keeps it lined up
+                                ui.label(RichText::new(format!("{} · {}", core::count_files(*f), core::human(*b))).font(theme::mono(12.0)).color(p.muted));
                             }
                             None => {
                                 ui.label(RichText::new("Counting…").size(12.5).color(p.faint));
@@ -458,6 +499,7 @@ impl App {
                 widgets::divider(ui);
             }
         }
+        changed
     }
 
     /// The backup drive is almost full: what that means and the ways out. Returns the page of the button that was pressed.
@@ -489,13 +531,14 @@ impl App {
         let chosen_n = self.settings.sources.iter().filter(|s| s.on).count();
         let (files, bytes) = self.settings.sources.iter().filter(|s| s.on).filter_map(|s| self.backup.est.get(&s.path)).fold((0u64, 0u64), |a, e| (a.0 + e.0, a.1 + e.1));
         let counting = self.settings.sources.iter().filter(|s| s.on).any(|s| !self.backup.est.contains_key(&s.path));
+        let has_secret_on = self.settings.sources.iter().filter(|s| s.on).any(|s| self.backup.is_secret(s));
         let problem = if chosen_n == 0 {
             Some("Tick at least one folder.")
         } else if self.settings.out_dir.is_none() {
             Some("Choose where to save the backup.")
         } else if !self.backup.password_ok() {
             Some("Enter a password of at least 8 characters, twice.")
-        } else if !self.backup.encrypt && self.settings.sources.iter().any(|s| s.on && (crate::secrets::is_label(&s.label) || crate::secrets::label_of(&s.path).is_some())) {
+        } else if !self.backup.encrypt && has_secret_on {
             Some("Keys and app data are only saved encrypted. Switch on the password, or untick them.")
         } else {
             None
@@ -504,6 +547,7 @@ impl App {
         let mut go_backup = false;
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
+                ui.set_max_width((ui.available_width() - 170.0).max(120.0));
                 ui.spacing_mut().item_spacing.y = 1.0;
                 ui.label(RichText::new(format!("{} folder{} selected", chosen_n, if chosen_n == 1 { "" } else { "s" })).font(theme::font_sb(14.0)).color(p.text));
                 match problem {
@@ -541,28 +585,30 @@ impl App {
         }
         let copies: Vec<crate::copies::CopyPlace> = self.settings.copies.iter().filter(|c| std::path::Path::new(&c.to) != dir).cloned().collect();
         let enc = self.backup.encrypt;
-        let host = hostname::get().ok().and_then(|h| h.into_string().ok()).unwrap_or_else(|| "pc".into());
+        let raw_host = hostname::get().ok().and_then(|h| h.into_string().ok()).unwrap_or_default();
+        let host: String = raw_host.chars().filter(|c| c.is_ascii_alphanumeric() || "-_".contains(*c)).collect();
+        let host = if host.is_empty() { "pc".to_string() } else { host };
         let out = dir.join(format!("backup-{host}-{}.tar.zst{}", util::stamp(), if enc { ".enc" } else { "" }));
-        let password = enc.then(|| self.backup.pw.clone());
+        let password = enc.then(|| Zeroizing::new(std::mem::take(&mut self.backup.pw)));
         let (level, excludes, want_apps) = (self.settings.compression.level(), self.settings.excludes.clone(), self.settings.include_apps);
         // The newest earlier backup in this folder made the same way (its password is the one just typed).
         let incremental = self.settings.incremental;
         let candidate = self.settings.history.iter().find(|h| !h.found && h.encrypted == enc && h.path.parent() == Some(dir.as_path()) && h.path.is_file()).map(|h| h.path.clone());
-        self.backup.pw.clear();
-        self.backup.pw2.clear();
+        self.backup.clear_pw();
         self.spawn(ctx, Kind::Backup, "Backing up your files", None, move |job| {
             let inv = want_apps.then(|| {
                 job.progress.set_item("Listing installed apps");
                 apps::scan()
             });
-            let (base, why) = crate::auto::pick_base(candidate, incremental, 7, password.as_deref());
+            let pw_str = password.as_deref().map(String::as_str);
+            let (base, why) = crate::auto::pick_base(candidate, incremental, 7, pw_str);
             if incremental {
                 job.log(why);
             }
             let archive = out.clone();
-            let mut r = core::backup(&BackupOptions { sources, out, password: password.clone(), level, excludes, apps: inv, base }, job)?;
+            let mut r = core::backup(&BackupOptions { sources, out, password: password.as_deref().cloned(), level, excludes, apps: inv, base }, job)?;
             // stopping now only leaves out copies: the backup itself is finished, and is reported
-            if let Err(e) = super::copies_page::send(&archive, password.as_deref(), &copies, &mut r, job) {
+            if let Err(e) = super::copies_page::send(&archive, pw_str, &copies, &mut r, job) {
                 r.message.push_str(&format!(" The copies were not finished: {e:#}."));
                 r.warnings += 1;
             }

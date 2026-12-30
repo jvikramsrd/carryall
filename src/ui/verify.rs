@@ -20,7 +20,7 @@ impl State {
 impl App {
     pub(super) fn verify_ui(&mut self, ui: &mut Ui, ctx: &Context) {
         let p = theme::pal(ui);
-        widgets::page_header(ui, "Check a backup", "Make sure a backup is complete and undamaged, before you need it.");
+        widgets::page_header(ui, "Check a backup", "Make sure a backup is complete and undamaged, before you need it");
         self.verify.pick.ui(ui, ctx, "Backup file", "Choose the file to check, or drop it on this window.");
         widgets::card(ui, |ui| {
             widgets::card_title(ui, Icon::Info, "What this does", None);
@@ -36,11 +36,11 @@ impl App {
                 go = true;
             }
         });
-        if go {
-            if let Some(path) = pick.path.clone() {
-                let (pw, bases) = (pick.password(), pick.bases.clone());
+        if go
+            && let Some(path) = self.verify.pick.path.clone() {
+                let (pw, bases) = (self.verify.pick.password(), self.verify.pick.bases.clone());
+                self.verify.pick.clear_pw();
                 self.start_verify(ctx, path, pw, bases);
             }
-        }
     }
 }

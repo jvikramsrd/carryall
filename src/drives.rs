@@ -105,9 +105,13 @@ fn dropbox(json: &str) -> Vec<(String, PathBuf)> {
     m.iter().filter_map(|(k, a)| Some((if k == "business" { "Dropbox (work)" } else { "Dropbox" }.to_string(), PathBuf::from(a.get("path")?.as_str()?)))).collect()
 }
 
-/// `0\Folders\1\localPath=/home/ana/Nextcloud/`
+/// `0\Folders\1\localPath=/home/ana/Nextcloud/` (Qt QSettings wraps paths with spaces/special chars in quotes)
 fn nextcloud(cfg: &str) -> Vec<PathBuf> {
-    cfg.lines().filter_map(|l| l.split_once('=')).filter(|(k, _)| k.trim().ends_with("\\localPath")).map(|(_, p)| PathBuf::from(p.trim().trim_end_matches('/'))).collect()
+    cfg.lines()
+        .filter_map(|l| l.split_once('='))
+        .filter(|(k, _)| k.trim().ends_with("\\localPath"))
+        .map(|(_, p)| PathBuf::from(p.trim().trim_matches('"').trim_end_matches(['/', '\\'])))
+        .collect()
 }
 
 /// `sync_dir = "~/OneDrive"`, which is also where it goes when nothing is set
@@ -473,7 +477,11 @@ mod os {
     }
 
     fn letter_of(path: &Path) -> Option<char> {
-        path.to_string_lossy().trim_start_matches("\\\\?\\").chars().next().filter(char::is_ascii_alphabetic).map(|c| c.to_ascii_uppercase())
+        let s = path.to_string_lossy();
+        let rest = s.strip_prefix("\\\\?\\").unwrap_or(&s);
+        let mut chars = rest.chars();
+        let first = chars.next()?;
+        (first.is_ascii_alphabetic() && chars.next() == Some(':')).then(|| first.to_ascii_uppercase())
     }
 
     fn online_label(label: &str) -> Option<&'static str> {
@@ -499,8 +507,8 @@ mod os {
             return Spot { kind: Kind::Online, disks: Vec::new() };
         }
         match device(letter) {
-            // 4 FireWire, 7 USB, 12 and 13 memory cards
-            Some((bus, removable, id)) => Spot { kind: if kind == 2 || removable || [4, 7, 12, 13].contains(&bus) { Kind::External } else { Kind::Internal }, disks: vec![id] },
+            // 4 FireWire, 7 USB, 12 SD card (bus 13 = MMC includes soldered internal eMMC, so rely on `removable`)
+            Some((bus, removable, id)) => Spot { kind: if kind == 2 || removable || [4, 7, 12].contains(&bus) { Kind::External } else { Kind::Internal }, disks: vec![id] },
             None if kind == 2 => Spot { kind: Kind::External, disks: Vec::new() },
             None => Spot::default(),
         }
@@ -569,7 +577,10 @@ mod tests {
         let d = dropbox(r#"{"personal":{"path":"/home/ana/Dropbox","host":1},"business":{"path":"/home/ana/Dropbox (Acme)"}}"#);
         assert!(d.contains(&("Dropbox".into(), "/home/ana/Dropbox".into())) && d.contains(&("Dropbox (work)".into(), "/home/ana/Dropbox (Acme)".into())));
         assert!(dropbox("").is_empty() && dropbox("[1]").is_empty());
-        assert_eq!(nextcloud("[Accounts]\n0\\Folders\\1\\localPath=/home/ana/Nextcloud/\n0\\Folders\\1\\targetPath=/\n"), [PathBuf::from("/home/ana/Nextcloud")]);
+        assert_eq!(
+            nextcloud("[Accounts]\n0\\Folders\\1\\localPath=/home/ana/Nextcloud/\n0\\Folders\\2\\localPath=\"/home/ana/My Nextcloud/\"\n0\\Folders\\1\\targetPath=/\n"),
+            [PathBuf::from("/home/ana/Nextcloud"), PathBuf::from("/home/ana/My Nextcloud")]
+        );
         let home = Path::new("/home/ana");
         assert_eq!(onedrive("", home), home.join("OneDrive"));
         assert_eq!(onedrive("# x\nsync_dir = \"~/Cloud\"\n", home), home.join("Cloud"));

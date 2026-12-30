@@ -9,6 +9,7 @@ use crate::core::{self, Header};
 use eframe::egui::{self, Context, RichText, Ui};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
+use zeroize::Zeroize;
 
 #[derive(Default)]
 pub struct ArchivePick {
@@ -26,8 +27,19 @@ pub struct ArchivePick {
     chain_rx: Option<Receiver<Result<Vec<core::ParentStatus>, String>>>,
 }
 
+impl Drop for ArchivePick {
+    fn drop(&mut self) {
+        self.pw.zeroize();
+    }
+}
+
 impl ArchivePick {
+    pub fn clear_pw(&mut self) {
+        self.pw.zeroize();
+    }
+
     pub fn set(&mut self, ctx: &Context, p: PathBuf) {
+        self.pw.zeroize();
         *self = ArchivePick::default();
         self.encrypted = core::is_encrypted(&p);
         self.path = Some(p);
@@ -38,13 +50,13 @@ impl ArchivePick {
 
     pub fn load(&mut self, ctx: &Context) {
         let Some(path) = self.path.clone() else { return };
-        let pw = self.password();
+        let pw = self.password().map(zeroize::Zeroizing::new);
         let (tx, rx) = channel();
         self.rx = Some(rx);
         self.error = None;
         let c = ctx.clone();
         std::thread::spawn(move || {
-            let r = core::read_header(&path, pw.as_deref()).map_err(|e| format!("{e:#}"));
+            let r = core::read_header(&path, pw.as_deref().map(String::as_str)).map_err(|e| format!("{e:#}"));
             let _ = tx.send(r);
             c.request_repaint();
         });
@@ -84,13 +96,13 @@ impl ArchivePick {
 
     fn start_chain(&mut self, ctx: &Context) {
         let (Some(h), Some(path)) = (&self.header, &self.path) else { return };
-        let (path, parents, extra, pw) = (path.clone(), h.parents.clone(), self.bases.clone(), self.password());
+        let (path, parents, extra, pw) = (path.clone(), h.parents.clone(), self.bases.clone(), self.password().map(zeroize::Zeroizing::new));
         let (tx, rx) = channel();
         self.chain_rx = Some(rx);
         self.chain = None;
         let c = ctx.clone();
         std::thread::spawn(move || {
-            let r = core::find_parents(&path, &parents, &extra, pw.as_deref()).map_err(|e| format!("{e:#}"));
+            let r = core::find_parents(&path, &parents, &extra, pw.as_deref().map(String::as_str)).map_err(|e| format!("{e:#}"));
             let _ = tx.send(r);
             c.request_repaint();
         });
@@ -126,12 +138,11 @@ impl ArchivePick {
                 let label = self.path.as_ref().map(|p| util::short_path(p)).unwrap_or_else(|| "No file chosen. Pick one or drop it here.".into());
                 ui.label(RichText::new(widgets::fit_path(ui, &label, 155.0)).color(if self.path.is_some() { p.text } else { p.muted }));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if widgets::button_i(ui, "Choose file…", Btn::Secondary, true, Some(Icon::Folder)).clicked() {
-                        if let Some(f) = rfd::FileDialog::new().add_filter("Carryall archive", &["zst", "enc"]).add_filter("All files", &["*"]).pick_file() {
+                    if widgets::button_i(ui, "Choose file…", Btn::Secondary, true, Some(Icon::Folder)).clicked()
+                        && let Some(f) = rfd::FileDialog::new().add_filter("Carryall archive", &["zst", "enc"]).add_filter("All files", &["*"]).pick_file() {
                             self.set(ctx, f);
                             picked = true;
                         }
-                    }
                 });
             });
             if self.encrypted && self.header.is_none() {
@@ -208,12 +219,11 @@ impl ArchivePick {
                         if list.iter().any(|s| s.found.is_none()) {
                             ui.add_space(2.0);
                             ui.label(RichText::new("Put the missing files in the same folder as this one, or tell Carryall where they are.").size(12.5).color(p.warn));
-                            if widgets::button_i(ui, "Look in another folder…", Btn::Secondary, true, Some(Icon::Folder)).clicked() {
-                                if let Some(f) = rfd::FileDialog::new().pick_folder() {
+                            if widgets::button_i(ui, "Look in another folder…", Btn::Secondary, true, Some(Icon::Folder)).clicked()
+                                && let Some(f) = rfd::FileDialog::new().pick_folder() {
                                     self.bases.push(f);
                                     self.chain = None;
                                 }
-                            }
                         }
                     }
                 }

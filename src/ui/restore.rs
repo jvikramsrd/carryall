@@ -18,7 +18,7 @@ pub struct State {
     labels_on: Vec<(String, bool)>,
     standard: bool,
     dest: PathBuf,
-    conflict: Conflict,
+    pub conflict: Conflict,
     /// Write "Apps from <computer>.md" next to the restored files.
     app_list: bool,
     /// Choose single files instead of whole folders.
@@ -26,6 +26,8 @@ pub struct State {
     pub files: super::browse::Browser,
     preview: Option<Preview>,
     open_steps: bool,
+    device: Option<&'static device::Checklist>,
+    device_rx: Option<Receiver<&'static device::Checklist>>,
 }
 
 /// The "what would happen" window.
@@ -38,6 +40,10 @@ struct Preview {
 }
 
 impl State {
+    pub fn has_preview(&self) -> bool {
+        self.preview.is_some()
+    }
+
     pub fn new(s: &Settings) -> Self {
         State {
             pick: ArchivePick::default(),
@@ -50,6 +56,8 @@ impl State {
             files: Default::default(),
             preview: None,
             open_steps: false,
+            device: None,
+            device_rx: None,
         }
     }
 
@@ -57,6 +65,7 @@ impl State {
         self.single = false;
         self.files = Default::default();
         self.preview = None;
+        self.device = Some(device::this_computer());
         self.pick.path = Some(path);
         self.pick.encrypted = true;
         self.labels_on = header.labels.iter().map(|l| (l.name.clone(), true)).collect();
@@ -76,17 +85,35 @@ impl State {
 
     pub fn poll(&mut self, ctx: Context) -> bool {
         let mut changed = self.files.poll();
-        // the list is only read when someone wants it: the whole archive has to be read for it
-        if self.single && self.pick.header.is_some() && !self.files.started() {
-            if let Some(path) = self.pick.path.clone() {
-                self.files.load(&ctx, path, self.pick.password());
+        if let Some(rx) = &self.device_rx {
+            match rx.try_recv() {
+                Ok(c) => {
+                    self.device = Some(c);
+                    self.device_rx = None;
+                    changed = true;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(_) => self.device_rx = None,
             }
         }
+        // the list is only read when someone wants it: the whole archive has to be read for it
+        if self.single && self.pick.header.is_some() && !self.files.started()
+            && let Some(path) = self.pick.path.clone() {
+                self.files.load(&ctx, path, self.pick.password());
+            }
         if let Some(p) = &mut self.preview {
-            if let Some(Ok(r)) = p.rx.as_ref().map(|rx| rx.try_recv()) {
-                p.result = Some(r);
-                p.rx = None;
-                changed = true;
+            match p.rx.as_ref().map(|rx| rx.try_recv()) {
+                Some(Ok(r)) => {
+                    p.result = Some(r);
+                    p.rx = None;
+                    changed = true;
+                }
+                Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => {
+                    p.result = Some(Err("Preview stopped unexpectedly.".into()));
+                    p.rx = None;
+                    changed = true;
+                }
+                _ => {}
             }
         }
         if self.pick.poll() {
@@ -107,11 +134,12 @@ impl App {
         let mut look = false;
         let single = self.restore.single;
         let selected: Vec<String> = self.restore.labels_on.iter().filter(|l| l.1).map(|l| l.0.clone()).collect();
-        let (n, files, bytes) = h.labels.iter().filter(|l| selected.contains(&l.name)).fold((0, 0u64, 0u64), |a, l| (a.0 + 1, a.1 + l.files, a.2 + l.bytes));
+        let (n, files, bytes) = h.labels.iter().filter(|l| selected.contains(&l.name)).fold((0usize, 0u64, 0u64), |a, l| (a.0 + 1, a.1.saturating_add(l.files), a.2.saturating_add(l.bytes)));
         let (files, bytes) = if single { self.restore.files.totals() } else { (files, bytes) };
         let nothing = files == 0 && (single || n == 0);
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
+                ui.set_max_width((ui.available_width() - 250.0).max(120.0));
                 ui.spacing_mut().item_spacing.y = 1.0;
                 ui.label(RichText::new(if single { format!("{} selected", core::count_files(files)) } else { format!("{n} folder{} selected", if n == 1 { "" } else { "s" }) }).font(theme::font_sb(14.0)).color(p.text));
                 ui.label(RichText::new(if nothing { if single { "Tick a file or folder in the list." } else { "Tick at least one folder." }.to_string() } else if single { core::human(bytes) } else { format!("{} · {}", core::count_files(files), core::human(bytes)) }).size(12.5).color(if nothing { p.warn } else { p.muted }));
@@ -152,13 +180,14 @@ impl App {
             self.restore.preview = Some(Preview { rx: Some(rx), cancel, result: None, opts });
         }
         if let Some(opts) = start.take() {
+            self.restore.pick.clear_pw();
             self.spawn(ctx, Kind::Restore, "Restoring your files", None, move |job| core::restore(&opts, job));
         }
     }
 
     pub(super) fn restore_ui(&mut self, ui: &mut Ui, ctx: &Context) {
         let p = theme::pal(ui);
-        widgets::page_header(ui, "Restore", "Bring your files back from a Carryall file made on Windows or Linux.");
+        widgets::page_header(ui, "Restore", "Bring your files back from a Carryall file made on Windows or Linux");
         self.restore.pick.ui(ui, ctx, "Backup file", "Choose the file you made with Carryall, or drop it on this window.");
 
         let Some(h) = self.restore.pick.header.clone() else { return };
@@ -211,11 +240,10 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(widgets::fit_path(ui, &util::short_path(&self.restore.dest), 145.0)).color(p.text));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if widgets::button_i(ui, "Change…", Btn::Secondary, true, Some(Icon::Folder)).clicked() {
-                        if let Some(f) = rfd::FileDialog::new().pick_folder() {
+                    if widgets::button_i(ui, "Change…", Btn::Secondary, true, Some(Icon::Folder)).clicked()
+                        && let Some(f) = rfd::FileDialog::new().pick_folder() {
                             self.restore.dest = f;
                         }
-                    }
                 });
             });
         });
@@ -261,16 +289,26 @@ impl App {
             });
         }
 
-        if let Some(plan) = open_apps {
-            if let Some(path) = self.restore.pick.path.clone() {
+        if let Some(plan) = open_apps
+            && let Some(path) = self.restore.pick.path.clone() {
                 let pw = self.restore.pick.pw.clone();
                 self.apps.use_backup_pw(ctx, path, pw, plan);
                 self.go(ctx, Page::Apps);
             }
+        if self.restore.device.is_none() && self.restore.device_rx.is_none() {
+            let (tx, rx) = channel();
+            let c = ctx.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(device::this_computer());
+                c.request_repaint();
+            });
+            self.restore.device_rx = Some(rx);
         }
-        let mut open = self.restore.open_steps;
-        after_restore_card(ui, &mut open);
-        self.restore.open_steps = open;
+        if let Some(c) = self.restore.device {
+            let mut open = self.restore.open_steps;
+            after_restore_card(ui, c, &mut open);
+            self.restore.open_steps = open;
+        }
     }
 }
 
@@ -351,6 +389,7 @@ impl App {
                 // the preview has shown the space problem, if there is one
                 pv.opts.check_space = false;
                 let opts = pv.opts;
+                self.restore.pick.clear_pw();
                 self.spawn(ctx, Kind::Restore, "Restoring your files", None, move |job| core::restore(&opts, job));
             }
         } else if close || m.should_close() {
@@ -361,9 +400,8 @@ impl App {
 }
 
 /// The steps for this computer after a restore. Advice only: Carryall never runs them.
-fn after_restore_card(ui: &mut Ui, open: &mut bool) {
+fn after_restore_card(ui: &mut Ui, c: &device::Checklist, open: &mut bool) {
     let p = theme::pal(ui);
-    let c = device::this_computer();
     let found = device::found_summary(&c.profile);
     let count: usize = c.groups.iter().map(|g| g.steps.len()).sum();
     let summary = format!("{count} steps that suit {}. Carryall never runs them.", c.profile.distro_name);

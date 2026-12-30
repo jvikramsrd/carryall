@@ -8,19 +8,25 @@ use crate::cleanup;
 use crate::found;
 use crate::settings::Settings;
 use eframe::egui::{self, Align, Context, Layout, RichText, Ui};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
+use zeroize::Zeroize;
 
-/// Looks for backups that were not made in this window.
+type FinderOut = (found::Look, Vec<PathBuf>, HashMap<PathBuf, bool>);
+type NamesOut = (PathBuf, Vec<(String, usize)>);
+type DeleteOut = (Vec<PathBuf>, Result<u64, String>);
+
+/// Looks for backups that were not made in this window, and checks file existence off the UI thread.
 #[derive(Default)]
 pub struct Finder {
-    rx: Option<Receiver<(found::Look, Vec<PathBuf>)>>,
+    rx: Option<Receiver<FinderOut>>,
     at: Option<Instant>,
     /// Where the schedules save; asked once, and again after one was added.
     scheduled: Option<Vec<PathBuf>>,
     not_backups: HashSet<PathBuf>,
+    exists: HashMap<PathBuf, bool>,
     done: bool,
 }
 
@@ -30,28 +36,40 @@ impl Finder {
         (self.rx, self.at, self.scheduled) = (None, None, None);
     }
 
+    pub fn exists(&self, p: &std::path::Path) -> bool {
+        self.exists.get(p).copied().unwrap_or(true)
+    }
+
     /// True when the history changed.
     pub fn poll(&mut self, ctx: &Context, s: &mut Settings) -> bool {
         const EVERY: Duration = Duration::from_secs(20);
         let mut changed = false;
         match self.rx.as_ref().map(|rx| rx.try_recv()) {
-            Some(Ok((l, scheduled))) => {
+            Some(Ok((l, scheduled, exists))) => {
                 changed = found::merge(s, &l);
-                (self.not_backups, self.done, self.rx) = (l.not_backups, true, None);
+                (self.not_backups, self.exists, self.done, self.rx) = (l.not_backups, exists, true, None);
                 self.scheduled.get_or_insert(scheduled);
+                self.at = Some(Instant::now());
             }
-            Some(Err(TryRecvError::Disconnected)) => (self.rx, self.done) = (None, true),
+            Some(Err(TryRecvError::Disconnected)) => {
+                (self.rx, self.done) = (None, true);
+                self.at = Some(Instant::now());
+            }
             _ => {}
         }
         if self.rx.is_none() && self.at.is_none_or(|t| t.elapsed() >= EVERY) {
-            self.at = Some(Instant::now());
             let (tx, rx) = channel();
             self.rx = Some(rx);
             let (s, c, scheduled, not) = (s.clone(), ctx.clone(), self.scheduled.clone(), self.not_backups.clone());
             std::thread::spawn(move || {
                 let scheduled = scheduled.unwrap_or_else(crate::schedule::backup_folders);
                 let known = s.history.iter().map(|h| h.path.clone()).collect();
-                let _ = tx.send((found::look(&found::folders(&s, &scheduled), &known, not), scheduled));
+                let look = found::look(&found::folders(&s, &scheduled), &known, not);
+                let mut exists: HashMap<PathBuf, bool> = s.history.iter().map(|h| (h.path.clone(), h.path.exists())).collect();
+                for r in &look.records {
+                    exists.insert(r.path.clone(), true);
+                }
+                let _ = tx.send((look, scheduled, exists));
                 c.request_repaint();
             });
         }
@@ -65,37 +83,119 @@ impl Finder {
 #[derive(Default)]
 pub struct State {
     open: bool,
-    /// The names found in the backup folder, looked up when the card opens.
+    /// The folder `names` belongs to, so changing `out_dir` refreshes automatically.
+    names_dir: Option<PathBuf>,
+    names_rx: Option<Receiver<NamesOut>>,
+    /// The names found in the backup folder, looked up off-thread when the card opens.
     names: Vec<(String, usize)>,
     name: usize,
     keep: u32,
     pw: String,
     rx: Option<Receiver<Result<cleanup::Plan, String>>>,
     plan: Option<Result<cleanup::Plan, String>>,
+    delete_rx: Option<Receiver<DeleteOut>>,
+}
+
+impl Drop for State {
+    fn drop(&mut self) {
+        self.pw.zeroize();
+    }
 }
 
 impl State {
     pub fn demo(&mut self, plan: cleanup::Plan) {
-        *self = State { open: true, names: vec![("backup-laptop".into(), 9), ("carryall".into(), 24)], keep: 5, plan: Some(Ok(plan)), ..State::default() };
+        self.pw.zeroize();
+        let mut next = State::default();
+        next.open = true;
+        next.names = vec![("backup-laptop".into(), 9), ("carryall".into(), 24)];
+        next.keep = 5;
+        next.plan = Some(Ok(plan));
+        *self = next;
     }
 
-    fn look(&mut self, dir: Option<&PathBuf>) {
-        *self = State { open: true, keep: if self.keep == 0 { 5 } else { self.keep }, names: dir.map(|d| cleanup::names(d)).unwrap_or_default(), ..State::default() };
+    fn look(&mut self, ctx: &Context, dir: Option<&PathBuf>) {
+        self.pw.zeroize();
+        let keep = if self.keep == 0 { 5 } else { self.keep };
+        let mut next = State::default();
+        next.open = true;
+        next.keep = keep;
+        next.names_dir = dir.cloned();
+        *self = next;
+        if let Some(d) = dir.cloned() {
+            let (tx, rx) = channel();
+            self.names_rx = Some(rx);
+            let c = ctx.clone();
+            std::thread::spawn(move || {
+                let names = cleanup::names(&d);
+                let _ = tx.send((d, names));
+                c.request_repaint();
+            });
+        }
     }
 }
 
 impl App {
     fn cleanup_card(&mut self, ui: &mut Ui, ctx: &Context) {
         let p = theme::pal(ui);
-        let st = &mut self.history;
-        if let Some(Ok(r)) = st.rx.as_ref().map(|rx| rx.try_recv()) {
-            st.plan = Some(r);
-            st.rx = None;
-        }
         let dir = self.settings.out_dir.clone();
+        // Poll off-thread directory scan, plan computation, and deletion.
+        match self.history.names_rx.as_ref().map(|rx| rx.try_recv()) {
+            Some(Ok((d, names))) => {
+                if self.history.names_dir.as_ref() == Some(&d) {
+                    self.history.names = names;
+                }
+                self.history.names_rx = None;
+            }
+            Some(Err(TryRecvError::Disconnected)) => self.history.names_rx = None,
+            _ => {}
+        }
+        match self.history.rx.as_ref().map(|rx| rx.try_recv()) {
+            Some(Ok(r)) => {
+                self.history.plan = Some(r);
+                self.history.rx = None;
+            }
+            Some(Err(TryRecvError::Disconnected)) => {
+                self.history.plan = Some(Err("Reading backups stopped unexpectedly.".into()));
+                self.history.rx = None;
+            }
+            _ => {}
+        }
+        let mut del_done = None;
+        match self.history.delete_rx.as_ref().map(|rx| rx.try_recv()) {
+            Some(Ok(res)) => {
+                del_done = Some(res);
+                self.history.delete_rx = None;
+            }
+            Some(Err(TryRecvError::Disconnected)) => {
+                self.history.delete_rx = None;
+                self.toast(ctx, Tone::Err, "Deleting old backups stopped unexpectedly.");
+            }
+            _ => {}
+        }
+        if let Some((deleted, res)) = del_done {
+            match res {
+                Ok(b) => self.toast(ctx, Tone::Ok, format!("Freed {}", core::human(b))),
+                Err(e) => self.toast(ctx, Tone::Err, e),
+            }
+            self.settings.history.retain(|h| !deleted.contains(&h.path));
+            self.save();
+            self.finder.refresh();
+            self.history.look(ctx, dir.as_ref());
+        }
+        if self.history.open && self.demo.is_none() && self.history.names_dir != dir {
+            self.history.look(ctx, dir.as_ref());
+        }
+        let st = &mut self.history;
         let mut open = st.open;
         let mut delete = false;
         widgets::fold(ui, Icon::Trash, "Remove old backups", "Free space without breaking a backup that is still needed.", &mut open, |ui| {
+            if st.names_rx.is_some() {
+                ui.horizontal(|ui| {
+                    widgets::spinner(ui);
+                    ui.label(RichText::new("Looking in your backup folder…").color(p.muted));
+                });
+                return;
+            }
             if st.names.is_empty() {
                 ui.label(RichText::new("There are no backups in the backup folder.").color(p.muted));
                 return;
@@ -127,21 +227,29 @@ impl App {
                 st.rx = None;
             }
             ui.label(RichText::new("A set is a full backup and the smaller ones built on it. Sets are kept or removed whole.").size(12.5).color(p.muted));
+            if st.delete_rx.is_some() {
+                ui.horizontal(|ui| {
+                    widgets::spinner(ui);
+                    ui.label(RichText::new("Deleting old backups…").color(p.muted));
+                });
+                return;
+            }
             match &st.plan {
                 None => {
                     ui.horizontal(|ui| {
-                        if widgets::button_i(ui, "See what would go", Btn::Secondary, st.rx.is_none(), Some(Icon::Info)).clicked() {
-                            if let (Some(dir), Some((name, _))) = (dir.clone(), st.names.get(st.name).cloned()) {
-                                let (keep, pw) = (st.keep as usize, Some(st.pw.clone()).filter(|p| !p.is_empty()));
+                        if widgets::button_i(ui, "See what would go", Btn::Secondary, st.rx.is_none(), Some(Icon::Info)).clicked()
+                            && let (Some(dir), Some((name, _))) = (dir.clone(), st.names.get(st.name).cloned()) {
+                                let pw = Some(std::mem::take(&mut st.pw)).filter(|p| !p.is_empty());
+                                let keep = st.keep as usize;
                                 let (tx, rx) = channel();
                                 st.rx = Some(rx);
                                 let c = ctx.clone();
                                 std::thread::spawn(move || {
-                                    let _ = tx.send(cleanup::plan(&dir, &name, keep, pw.as_deref()).map_err(|e| format!("{e:#}")));
+                                    let pw = pw.map(zeroize::Zeroizing::new);
+                                    let _ = tx.send(cleanup::plan(&dir, &name, keep, pw.as_deref().map(String::as_str)).map_err(|e| format!("{e:#}")));
                                     c.request_repaint();
                                 });
                             }
-                        }
                         if st.rx.is_some() {
                             widgets::spinner(ui);
                             ui.label(RichText::new("Reading the backups…").color(p.muted));
@@ -170,27 +278,30 @@ impl App {
         });
         if open != st.open {
             if open && self.demo.is_none() {
-                st.look(dir.as_ref());
+                st.look(ctx, dir.as_ref());
+            } else if !open {
+                st.pw.zeroize();
             }
             st.open = open;
         }
-        if delete {
-            if let Some(Ok(plan)) = self.history.plan.take() {
-                match cleanup::run(&plan) {
-                    Ok(b) => self.toast(ctx, Tone::Ok, format!("Freed {}", core::human(b))),
-                    Err(e) => self.toast(ctx, Tone::Err, format!("{e:#}")),
-                }
-                self.settings.history.retain(|h| !plan.delete.iter().any(|o| o.path == h.path) || h.path.exists());
-                self.save();
-                self.history.look(dir.as_ref());
+        if delete
+            && let Some(Ok(plan)) = self.history.plan.take() {
+                let (tx, rx) = channel();
+                self.history.delete_rx = Some(rx);
+                let c = ctx.clone();
+                std::thread::spawn(move || {
+                    let res = cleanup::run(&plan).map_err(|e| format!("{e:#}"));
+                    let removed: Vec<PathBuf> = plan.delete.iter().filter(|o| !o.path.exists()).map(|o| o.path.clone()).collect();
+                    let _ = tx.send((removed, res));
+                    c.request_repaint();
+                });
             }
-        }
     }
 
     /// Go to History with "Remove old backups" open.
     pub(super) fn open_cleanup(&mut self, ctx: &Context) {
         let dir = self.settings.out_dir.clone();
-        self.history.look(dir.as_ref());
+        self.history.look(ctx, dir.as_ref());
         self.go(ctx, Page::History);
     }
 
@@ -224,14 +335,16 @@ impl App {
         }
         let mut act: Option<Act> = None;
         for (i, h) in self.settings.history.iter().enumerate() {
-            let exists = h.path.exists() || self.demo.is_some();
+            let exists = self.demo.is_some() || self.finder.exists(&h.path);
             widgets::card(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
-                        ui.set_max_width(ui.available_width() - 285.0); // the badges
+                        ui.set_max_width((ui.available_width() - 160.0).max(120.0)); // the one status badge
                         ui.spacing_mut().item_spacing.y = 1.0;
                         ui.label(RichText::new(util::date(h.created_unix)).font(theme::font_h(16.0)).color(p.text));
-                        ui.label(RichText::new(format!("{} · {}", util::ago(h.created_unix), h.title())).size(12.5).color(p.muted));
+                        // What kind of backup it is belongs in the line that describes it, not in a badge of its own.
+                        let kind = if h.incremental { format!("{} · Incremental", h.title()) } else { h.title() };
+                        ui.label(RichText::new(format!("{} · {kind}", util::ago(h.created_unix))).size(12.5).color(p.muted));
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if !exists {
@@ -243,17 +356,13 @@ impl App {
                                 None => widgets::badge(ui, "Not checked", Tone::Neutral),
                             };
                         }
-                        if h.encrypted {
-                            widgets::badge_i(ui, Icon::Lock, "Encrypted", Tone::Neutral);
-                        }
-                        if h.incremental {
-                            widgets::badge(ui, "Incremental", Tone::Accent);
-                        }
                     });
                 });
                 let stored = core::human(h.archive_bytes);
-                ui.label(RichText::new(if h.files == 0 { format!("{stored} stored") } else { format!("{} · {stored} stored ({} original)", core::count_files(h.files), core::human(h.bytes)) }).color(p.text));
-                ui.label(RichText::new(widgets::fit_path(ui, &util::short_path(&h.path), 0.0)).size(12.0).color(p.faint));
+                let sizes = if h.files == 0 { format!("{stored} stored") } else { format!("{} · {stored} stored ({} original)", core::count_files(h.files), core::human(h.bytes)) };
+                // Figures and paths are set in the mono face, so the columns line up down the page.
+                ui.label(RichText::new(if h.encrypted { format!("{sizes} · Encrypted") } else { sizes }).font(theme::mono(12.0)).color(p.muted));
+                ui.label(RichText::new(widgets::fit_path(ui, &util::short_path(&h.path), 0.0)).font(theme::mono(11.0)).color(p.faint));
                 ui.add_space(2.0);
                 ui.horizontal_wrapped(|ui| {
                     if widgets::button_i(ui, "Restore", Btn::Secondary, exists, Some(Icon::Restore)).clicked() {
@@ -265,7 +374,8 @@ impl App {
                     if widgets::button_i(ui, "Show in folder", Btn::Ghost, exists, Some(Icon::Reveal)).clicked() {
                         act = Some(Act::Reveal(i));
                     }
-                    if widgets::button_i(ui, "Remove from list", Btn::Danger, true, Some(Icon::Trash)).clicked() {
+                    // This only drops the entry; the file stays. Red would overstate it.
+                    if widgets::button_i(ui, "Remove from list", Btn::Ghost, true, Some(Icon::Trash)).clicked() {
                         act = Some(Act::Forget(i));
                     }
                 });

@@ -73,11 +73,11 @@ fn read(path: PathBuf, file: &str, meta: &std::fs::Metadata, said: Option<&Logge
         path,
     };
     if !r.encrypted && !known {
-        // the file itself knows best
-        let h = core::read_header(&r.path, None).ok()?;
+        // the file itself knows best (header-only so a multi-GB non-Carryall .tar.zst is never decompressed whole)
+        let h = core::read_header_fast(&r.path, None).ok()?;
         r.created_unix = h.created_unix;
-        r.files = h.labels.iter().map(|l| l.files).sum();
-        r.bytes = h.labels.iter().map(|l| l.bytes).sum();
+        r.files = h.labels.iter().fold(0u64, |acc, l| acc.saturating_add(l.files));
+        r.bytes = h.labels.iter().fold(0u64, |acc, l| acc.saturating_add(l.bytes));
         r.incremental = !h.parents.is_empty();
         r.labels = h.labels.into_iter().map(|l| l.name).collect();
     }

@@ -8,7 +8,7 @@
 # Needs base-devel and rust (makepkg installs the build dependency for you with -s).
 
 pkgname=carryall
-pkgver=$(grep -m1 '^version' "${startdir:-.}/../../Cargo.toml" | cut -d'"' -f2)
+pkgver=0.1.7
 pkgrel=1
 pkgdesc='Carry your files and your app list between Windows and Linux: backup, restore, optional encryption'
 arch=('x86_64')
@@ -33,6 +33,10 @@ optdepends=(
 )
 # Rust links the C pieces itself; makepkg's link-time optimisation flags are for C programs.
 options=('!lto' '!debug')
+
+pkgver() {
+  sed -n 's/^version = "\(.*\)"/\1/p' "$startdir/../../Cargo.toml" | head -n 1
+}
 
 prepare() {
   cd "$startdir/../.."

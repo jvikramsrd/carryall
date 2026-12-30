@@ -15,8 +15,8 @@ gui = ["dep:eframe", "dep:rfd", "dep:image", "dep:chrono"]
 [dependencies]
 aead-stream = { version = "0.6.0", features = ["alloc"] }
 anyhow = "1.0.105"
-argon2 = "0.6.0"
-chacha20poly1305 = "0.11.0"
+argon2 = { version = "0.6.0", features = ["zeroize"] }
+chacha20poly1305 = { version = "0.11.0", features = ["zeroize"] }
 chrono = { version = "0.4.46", default-features = false, features = ["clock", "std"], optional = true }
 clap = { version = "4.6.10", features = ["derive"] }
 dirs = "7.0.0"

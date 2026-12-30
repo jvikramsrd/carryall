@@ -10,6 +10,7 @@ use crate::settings::{Compression, Settings, ThemePref};
 use eframe::egui::{self, Align, Context, Layout, RichText, Ui};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
+use zeroize::{Zeroize, Zeroizing};
 
 enum SchedMsg {
     /// What is scheduled, and how the newest automatic backup into the backup folder went.
@@ -44,6 +45,13 @@ pub struct Sched {
     verify_days: u32,
     /// Also copy to the places on the Safe copies page.
     copies: bool,
+}
+
+impl Drop for Sched {
+    fn drop(&mut self) {
+        self.pw.zeroize();
+        self.pw2.zeroize();
+    }
 }
 
 impl Default for Sched {
@@ -159,14 +167,18 @@ fn spawn_add(ctx: &Context, sc: &mut Sched, n: NewSchedule) {
     sc.rx = Some(rx);
     sc.busy = true;
     let c = ctx.clone();
-    let pw = std::mem::take(&mut sc.pw);
-    sc.pw2.clear();
+    let pw = Zeroizing::new(std::mem::take(&mut sc.pw));
+    sc.pw2.zeroize();
     std::thread::spawn(move || {
-        let saved = match &n.keyring {
-            Some(k) => crate::keyring::set(k, &pw),
-            None => Ok(()),
-        };
-        let r = saved.and_then(|()| schedule::make_spec(&n)).and_then(|spec| schedule::add(&spec, schedule::detect_backend()?, false)).map_err(|e| format!("{e:#}"));
+        let r = schedule::detect_backend()
+            .and_then(|backend| {
+                let spec = schedule::make_spec(&n)?;
+                if let Some(k) = &n.keyring {
+                    crate::keyring::set(k, &pw)?;
+                }
+                schedule::add(&spec, backend, false)
+            })
+            .map_err(|e| format!("{e:#}"));
         let _ = tx.send(SchedMsg::Done(r));
         c.request_repaint();
     });
@@ -187,7 +199,7 @@ fn spawn_remove(ctx: &Context, sc: &mut Sched, name: String) {
 impl App {
     pub(super) fn settings_ui(&mut self, ui: &mut Ui, ctx: &Context) {
         let p = theme::pal(ui);
-        widgets::page_header(ui, "Settings", "Changes are saved as you make them.");
+        widgets::page_header(ui, "Settings", "Changes are saved as you make them");
         let mut dirty = false;
         let mut toast: Option<(Tone, String)> = None;
         // results of the scheduler thread
@@ -240,6 +252,7 @@ impl App {
             dirty |= widgets::segmented(ui, &mut s.text_scale, &[(100u16, "Normal"), (120, "Large"), (145, "Very large")]);
         });
 
+        let mut enc_changed = false;
         widgets::card(ui, |ui| {
             widgets::card_title(ui, Icon::Backup, "Backup defaults", None);
             ui.horizontal(|ui| {
@@ -250,12 +263,11 @@ impl App {
                     ui.label(RichText::new(widgets::fit_path(ui, &shown, 145.0)).size(12.5).color(p.muted));
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if widgets::button_i(ui, "Change…", Btn::Secondary, true, Some(Icon::Folder)).clicked() {
-                        if let Some(f) = rfd::FileDialog::new().pick_folder() {
+                    if widgets::button_i(ui, "Change…", Btn::Secondary, true, Some(Icon::Folder)).clicked()
+                        && let Some(f) = rfd::FileDialog::new().pick_folder() {
                             s.out_dir = Some(f);
                             dirty = true;
                         }
-                    }
                 });
             });
             ui.add_space(4.0);
@@ -276,7 +288,10 @@ impl App {
             ui.add_space(4.0);
             widgets::divider(ui);
             ui.add_space(4.0);
-            dirty |= widgets::switch_row(ui, "Encrypt new backups by default", "You still enter the password each time. It is never saved.", &mut s.encrypt_default);
+            if widgets::switch_row(ui, "Encrypt new backups by default", "You still enter the password each time. It is never saved.", &mut s.encrypt_default) {
+                enc_changed = true;
+                dirty = true;
+            }
             ui.add_space(4.0);
             dirty |= widgets::switch_row(ui, "Include the list of installed apps", "Lets you plan an app install on another system.", &mut s.include_apps);
         });
@@ -379,14 +394,13 @@ impl App {
                     if sc.lock == 2 {
                         widgets::field_label(ui, "File");
                         let label = sc.password_file.as_ref().map(|f| util::truncate_start(&util::short_path(f), 36)).unwrap_or_else(|| "Choose a file…".into());
-                        if widgets::button_i(ui, &label, Btn::Secondary, true, Some(Icon::Lock)).clicked() {
-                            if let Some(f) = rfd::FileDialog::new().pick_file() {
+                        if widgets::button_i(ui, &label, Btn::Secondary, true, Some(Icon::Lock)).clicked()
+                            && let Some(f) = rfd::FileDialog::new().pick_file() {
                                 match crate::auto::read_password_file(&f) {
                                     Ok(_) => sc.password_file = Some(f),
                                     Err(e) => toast = Some((Tone::Err, format!("{e:#}"))),
                                 }
                             }
-                        }
                         ui.end_row();
                     }
                     widgets::field_label(ui, "Keep");
@@ -414,11 +428,10 @@ impl App {
                 ui.add_space(6.0);
                 let form = form_to_schedule(sc, &folders, s.out_dir.as_ref(), s.include_apps, &s.copies);
                 ui.horizontal_wrapped(|ui| {
-                    if widgets::button_i(ui, "Start automatic backups", Btn::Primary, form.is_ok() && !sc.busy, Some(Icon::Check)).clicked() {
-                        if let Ok(n) = &form {
+                    if widgets::button_i(ui, "Start automatic backups", Btn::Primary, form.is_ok() && !sc.busy, Some(Icon::Check)).clicked()
+                        && let Ok(n) = &form {
                             sched_add = Some(n.clone());
                         }
-                    }
                     if widgets::button(ui, "Cancel", Btn::Ghost, true).clicked() {
                         sched_open = Some(false);
                     }
@@ -430,6 +443,14 @@ impl App {
         });
         if let Some(o) = sched_open {
             self.settings_state.sched.open = o;
+            if !o {
+                self.settings_state.sched.pw.zeroize();
+                self.settings_state.sched.pw2.zeroize();
+            }
+        }
+        if self.settings_state.sched.lock != 1 && (!self.settings_state.sched.pw.is_empty() || !self.settings_state.sched.pw2.is_empty()) {
+            self.settings_state.sched.pw.zeroize();
+            self.settings_state.sched.pw2.zeroize();
         }
         if let Some(n) = sched_add {
             spawn_add(ctx, &mut self.settings_state.sched, n);
@@ -473,12 +494,14 @@ impl App {
             }
         });
 
+        let mut conflict_changed = false;
         widgets::card(ui, |ui| {
             widgets::card_title(ui, Icon::Restore, "Restore default", None);
             ui.horizontal(|ui| {
                 ui.label(RichText::new("When a file already exists").font(theme::font_sb(14.0)).color(p.text));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    dirty |= widgets::segmented(ui, &mut s.conflict, &[(Conflict::Overwrite, "Replace"), (Conflict::Skip, "Keep mine"), (Conflict::KeepBoth, "Keep both")]);
+                    conflict_changed = widgets::segmented(ui, &mut s.conflict, &[(Conflict::Overwrite, "Replace"), (Conflict::Skip, "Keep mine"), (Conflict::KeepBoth, "Keep both")]);
+                    dirty |= conflict_changed;
                 });
             });
         });
@@ -519,6 +542,15 @@ impl App {
             }
         });
 
+        if enc_changed {
+            self.backup.encrypt = self.settings.encrypt_default;
+            if !self.backup.encrypt {
+                self.backup.clear_pw();
+            }
+        }
+        if conflict_changed {
+            self.restore.conflict = self.settings.conflict;
+        }
         if let Some((t, m)) = toast {
             self.toast(ctx, t, m);
         }
@@ -529,12 +561,11 @@ impl App {
             self.settings.forget_all();
             self.save();
         }
-        if open_dir {
-            if let Some(d) = Settings::dir() {
+        if open_dir
+            && let Some(d) = Settings::dir() {
                 let _ = std::fs::create_dir_all(&d);
                 util::reveal(&d);
             }
-        }
         if shortcuts {
             self.shortcuts_open = true;
         }
@@ -546,7 +577,10 @@ mod tests {
     use super::*;
 
     fn form(kind: u8, at: &str) -> Sched {
-        Sched { kind, at: at.into(), ..Sched::default() }
+        let mut s = Sched::default();
+        s.kind = kind;
+        s.at = at.into();
+        s
     }
 
     #[test]

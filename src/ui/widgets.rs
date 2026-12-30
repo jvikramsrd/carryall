@@ -77,8 +77,8 @@ pub fn journey(ui: &mut Ui) {
         paint.circle_filled(at, half, bg);
         icons::paint(paint, Rect::from_center_size(at, vec2(size, size)), icon, fg, bg);
     };
-    let (blue, blue_soft) = theme::folder_colours(&p, Icon::Doc);
-    let (teal, teal_soft) = theme::folder_colours(&p, Icon::Video);
+    let (blue, blue_soft) = theme::folder_colours(p, Icon::Doc);
+    let (teal, teal_soft) = theme::folder_colours(p, Icon::Video);
     place(-108.0, 26.0, Icon::Monitor, 26.0, blue, blue_soft);
     place(0.0, 38.0, Icon::ShieldCheck, 38.0, Color32::WHITE, p.accent);
     place(108.0, 26.0, Icon::Disk, 26.0, teal, teal_soft);
@@ -91,7 +91,9 @@ pub fn heading(ui: &mut Ui, icon: Icon, title: &str) {
     // one piece, so that it lines up with a badge or a button beside it, and a long heading still wraps
     let text = ui.painter().layout(title.to_string(), theme::font_h(17.0), p.text, (ui.available_width() - 27.0).max(80.0));
     let (r, resp) = ui.allocate_exact_size(vec2(27.0 + text.size().x, text.size().y), Sense::hover());
-    icons::paint(ui.painter(), Rect::from_center_size(pos2(r.left() + 9.0, r.top() + line / 2.0), vec2(18.0, 18.0)), icon, p.accent, p.card);
+    // The picture beside a title takes the text's own colour. The accent is saved for the one thing
+    // that matters on a page: the primary action and the page you are on.
+    icons::paint(ui.painter(), Rect::from_center_size(pos2(r.left() + 9.0, r.top() + line / 2.0), vec2(18.0, 18.0)), icon, p.muted, p.card);
     ui.painter().galley(pos2(r.left() + 27.0, r.top()), text, p.text);
     resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, title));
 }
@@ -99,7 +101,7 @@ pub fn heading(ui: &mut Ui, icon: Icon, title: &str) {
 /// The coloured square with a picture beside a folder. Grey when the folder is not ticked.
 pub fn folder_tile(ui: &mut Ui, icon: Icon, on: bool) {
     let p = theme::pal(ui);
-    let (fg, soft) = if on { theme::folder_colours(&p, icon) } else { (p.faint, p.hover) };
+    let (fg, soft) = if on { theme::folder_colours(p, icon) } else { (p.faint, p.hover) };
     let (r, _) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::hover());
     ui.painter().rect_filled(r, rounding(8.0), soft);
     icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(17.0, 17.0)), icon, fg, soft);
@@ -144,7 +146,7 @@ pub fn page_header(ui: &mut Ui, title: &str, subtitle: &str) {
     let p = theme::pal(ui);
     ui.label(RichText::new(title).font(theme::font_h(28.0)).color(p.text));
     ui.label(RichText::new(subtitle).size(14.0).color(p.muted));
-    ui.add_space(14.0);
+    ui.add_space(16.0);
 }
 
 pub fn field_label(ui: &mut Ui, text: &str) {
@@ -523,7 +525,7 @@ pub fn badge_i(ui: &mut Ui, icon: Icon, text: &str, t: Tone) -> Response {
     resp
 }
 
-/// Rounded progress bar with a moving highlight. `None` = indeterminate.
+/// Rounded progress bar. `None` = indeterminate, and only that one moves.
 pub fn progress_bar(ui: &mut Ui, frac: Option<f32>, height: f32) {
     let p = theme::pal(ui);
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
@@ -536,13 +538,9 @@ pub fn progress_bar(ui: &mut Ui, frac: Option<f32>, height: f32) {
             let f = f.clamp(0.0, 1.0);
             let w = (rect.width() * f).max(if f > 0.0 { height } else { 0.0 });
             if w > 0.0 {
-                let fill = Rect::from_min_size(rect.min, vec2(w, height));
-                ui.painter().rect_filled(fill, r, p.accent);
-                let band_w = (w * 0.35).clamp(40.0, 120.0);
-                let x = fill.left() - band_w + (w + band_w * 2.0) * ((time * 0.55) % 1.0);
-                let band = Rect::from_min_size(pos2(x, fill.top()), vec2(band_w, height));
-                let clip = fill.shrink2(vec2(height / 2.0, 0.0));
-                ui.painter().with_clip_rect(clip).rect_filled(band, 0.0, Color32::from_white_alpha(50));
+                // The bar is already saying how far along it is. A highlight sweeping over it says
+                // nothing more, and it would keep the screen repainting for the length of a backup.
+                ui.painter().rect_filled(Rect::from_min_size(rect.min, vec2(w, height)), r, p.accent);
             }
         }
         None => {
@@ -550,9 +548,10 @@ pub fn progress_bar(ui: &mut Ui, frac: Option<f32>, height: f32) {
             let x = rect.left() - band_w + (rect.width() + band_w) * ((time * 0.7) % 1.0);
             let band = Rect::from_min_size(pos2(x, rect.top()), vec2(band_w, height));
             ui.painter().with_clip_rect(rect.shrink2(vec2(height / 2.0, 0.0))).rect_filled(band, r, p.accent);
+            // only the indeterminate bar has anything to redraw
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
         }
     }
-    ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
 }
 
 pub fn spinner(ui: &mut Ui) {

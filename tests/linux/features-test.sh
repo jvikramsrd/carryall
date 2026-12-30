@@ -26,8 +26,10 @@ SH
 # "nas:x" is the folder remote/x. "bad:" always fails.
 cat > "$W/bin/rclone" <<SH
 #!/bin/sh
-while [ \$# -gt 0 ]; do case \$1 in lsjson|copyto|copy) cmd=\$1; shift; break ;; esac; shift; done
-while [ "\$1" != -- ]; do shift; done; shift
+cmd=
+while [ \$# -gt 0 ]; do case \$1 in listremotes) exit 0 ;; lsjson|copyto|copy) cmd=\$1; shift; break ;; esac; shift; done
+[ -n "\$cmd" ] || exit 1
+while [ \$# -gt 0 ] && [ "\$1" != -- ]; do shift; done; [ \$# -gt 0 ] && shift
 path() { case \$1 in bad:*) echo "Failed: no route to host" >&2; exit 1 ;; nas:*) echo "$W/remote/\${1#nas:}" ;; *) echo "\$1" ;; esac; }
 a=\$(path "\$1") || exit 1
 case \$cmd in

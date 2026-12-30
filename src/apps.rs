@@ -257,11 +257,10 @@ fn scan_webapps() -> Vec<InstalledApp> {
         if path.extension().is_none_or(|x| x != "desktop") || e.metadata().map(|m| !m.is_file() || m.len() > 64 * 1024).unwrap_or(true) {
             continue;
         }
-        if let Some(a) = fs::read_to_string(&path).ok().and_then(|t| parse_webapp_desktop(&t)) {
-            if !out.iter().any(|o| o.id == a.id) {
+        if let Some(a) = fs::read_to_string(&path).ok().and_then(|t| parse_webapp_desktop(&t))
+            && !out.iter().any(|o| o.id == a.id) {
                 out.push(a);
             }
-        }
     }
     out.sort_by_key(|a| a.name.to_lowercase());
     out
@@ -404,7 +403,9 @@ pub fn parse_scoop_json(text: &str) -> Vec<InstalledApp> {
                 .filter_map(|x| {
                     let n = x.get("Name")?.as_str()?;
                     let ver = x.get("Version").and_then(|v| v.as_str()).unwrap_or("");
-                    Some(app(n, n, ver, "scoop", true))
+                    let src = x.get("Source").and_then(|s| s.as_str()).unwrap_or("");
+                    let id = if !src.is_empty() && !src.eq_ignore_ascii_case("main") && !n.contains('/') { format!("{src}/{n}") } else { n.to_string() };
+                    Some(app(n, &id, ver, "scoop", true))
                 })
                 .collect()
         })
@@ -522,7 +523,10 @@ pub fn scan_manager(key: &str) -> Vec<InstalledApp> {
             v
         }
         "winget" => {
-            let tmp = std::env::temp_dir().join(format!("pb-winget-{}.json", std::process::id()));
+            static WINGET_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let seq = WINGET_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let tmp = std::env::temp_dir().join(format!("pb-winget-{}-{seq}.json", std::process::id()));
+            let _ = fs::remove_file(&tmp);
             let tmp_s = tmp.to_string_lossy().into_owned();
             let ok = shell::run(
                 "winget",
@@ -534,7 +538,11 @@ pub fn scan_manager(key: &str) -> Vec<InstalledApp> {
             let _ = fs::remove_file(&tmp);
             r
         }
-        "choco" => shell::out("choco", &["list", "-l", "-r"], 60).map(|t| parse_choco(&t)).unwrap_or_default(),
+        // Chocolatey v2.0+ removed `-l`; try `choco list -r` first, falling back to `-l -r` for v1.x.
+        "choco" => shell::out("choco", &["list", "-r"], 60)
+            .or_else(|| shell::out("choco", &["list", "-l", "-r"], 60))
+            .map(|t| parse_choco(&t))
+            .unwrap_or_default(),
         "scoop" => shell::out("scoop", &["export"], 60).map(|t| parse_scoop_json(&t)).unwrap_or_default(),
         _ => Vec::new(),
     }
@@ -594,7 +602,7 @@ pub fn scan() -> Inventory {
     if os == Os::Linux {
         apps.extend(scan_webapps());
     }
-    apps.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    apps.sort_by_key(|a| a.name.to_lowercase());
     Inventory {
         version: 1,
         created_unix: crate::core::now_unix(),
@@ -674,8 +682,9 @@ mod tests {
         assert_eq!(w[0].id, "Mozilla.Firefox");
         let c = parse_choco("chocolatey|2.2.2\ngit.install|2.43.0\nvlc|3.0.20\nKB123|1\n");
         assert_eq!(c.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["git", "vlc"]);
-        let s = parse_scoop_json(r#"{"apps":[{"Name":"7zip","Version":"23.01","Source":"main"}]}"#);
+        let s = parse_scoop_json(r#"{"apps":[{"Name":"7zip","Version":"23.01","Source":"main"},{"Name":"vscode","Version":"1.90","Source":"extras"}]}"#);
         assert_eq!(s[0].id, "7zip");
+        assert_eq!(s[1].id, "extras/vscode");
         assert!(is_noise("Microsoft Visual C++ 2015-2022 Redistributable (x64)"));
         assert!(!is_noise("Mozilla Firefox"));
     }

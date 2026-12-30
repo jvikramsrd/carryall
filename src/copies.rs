@@ -73,7 +73,8 @@ fn to_folder(archive: &Path, password: Option<&str>, dir: &Path, job: &Job) -> R
         return Err(anyhow::Error::new(Away(dir.display().to_string())));
     }
     let files = needed(archive, password)?;
-    if archive.parent().and_then(|p| fs::canonicalize(p).ok()) == fs::canonicalize(dir).ok() {
+    let src_dir = fs::canonicalize(archive).ok().and_then(|p| p.parent().map(Path::to_path_buf));
+    if src_dir.is_some() && src_dir == fs::canonicalize(dir).ok() {
         bail!("{} is the folder the backup is already in. Choose another place for the copy.", dir.display());
     }
     if drives::at(dir).kind == Kind::Online
@@ -98,13 +99,15 @@ fn to_folder(archive: &Path, password: Option<&str>, dir: &Path, job: &Job) -> R
     job.progress.set_totals(todo.len() as u64, total);
     job.progress.bytes_done.store(0, std::sync::atomic::Ordering::Relaxed);
     job.progress.files_done.store(0, std::sync::atomic::Ordering::Relaxed);
+    static COPY_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     for (f, name, size) in &todo {
         job.log(format!("Copying {name} ({}) to {}", core::human(*size), dir.display()));
         job.progress.set_item(name);
-        // half a copy never carries the name of a backup
-        let part = dir.join(format!(".{name}.part"));
+        // half a copy never carries the name of a backup; unique temp name prevents symlink/concurrency races
+        let seq = COPY_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let part = dir.join(format!(".{name}.{}.{seq}.part", std::process::id()));
         let r = copy_checked(f, &part, job).and_then(|()| {
-            if dir.join(name).exists() {
+            if fs::symlink_metadata(dir.join(name)).is_ok() {
                 bail!("{name} appeared in {} while it was being copied", dir.display());
             }
             fs::rename(&part, dir.join(name)).context("giving the copy its name")
@@ -140,7 +143,14 @@ fn copy_checked(from: &Path, to: &Path, job: &Job) -> Result<()> {
             }
         }
     };
-    let mut out = File::create(to)?;
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut out = opts.open(to)?;
     let sent = hash(&mut File::open(from)?, Some(&mut out))?;
     out.sync_all()?;
     drop(out);
@@ -197,7 +207,8 @@ pub fn rule(originals: &[Spot], backups: &[(Spot, bool)]) -> Rule {
     let mut far = false;
     for (s, f) in backups {
         far |= *f;
-        if kept.iter().any(|k| !k.disks.is_empty() && apart(k, s) == Some(false)) {
+        let same_place = |k: &&Spot| apart(k, s) == Some(false) || (k.disks.is_empty() && s.disks.is_empty() && k.kind == s.kind && k.kind != Kind::Unknown);
+        if kept.iter().any(same_place) {
             continue;
         }
         kept.push(s);
@@ -236,6 +247,9 @@ mod tests {
         assert_eq!(r(&[(on(Kind::External, "usb"), false)]), (2, 2, false));
         // two folders of one stick are one copy
         assert_eq!(r(&[(on(Kind::External, "usb"), false), (on(Kind::External, "usb"), false)]), (2, 2, false));
+        // two folders on the same online/network storage (no disk id) must not double-count as 3 copies
+        assert_eq!(r(&[(on(Kind::Online, ""), true), (on(Kind::Online, ""), true)]), (2, 2, true));
+        assert_eq!(r(&[(on(Kind::Network, ""), false), (on(Kind::Network, ""), false)]), (2, 2, false));
         assert_eq!(r(&[(on(Kind::External, "usb"), false), (on(Kind::Online, ""), true)]), (3, 3, true));
         assert!(rule(&pc, &[(on(Kind::Internal, "a"), false), (on(Kind::Online, ""), true)]).met());
         assert!(!rule(&pc, &[(on(Kind::External, "usb"), false), (on(Kind::Network, ""), false)]).met(), "nothing is far away");
@@ -271,6 +285,11 @@ mod tests {
         assert!(copy(&inc, None, to, &job()).unwrap().starts_with("2 file(s)"));
         for f in [&full, &inc] {
             assert_eq!(fs::read(f).unwrap(), fs::read(usb.join(f.file_name().unwrap())).unwrap());
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(fs::metadata(usb.join(f.file_name().unwrap())).unwrap().permissions().mode() & 0o777, 0o600, "copied archive must be private");
+            }
         }
         assert!(copy(&inc, None, to, &job()).unwrap().contains("already has"));
         // the copy can be restored on its own

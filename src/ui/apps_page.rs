@@ -35,18 +35,26 @@ struct ScanOut {
     target: Option<Target>,
 }
 
+type AppsRx = Receiver<Result<Option<Inventory>, String>>;
+type FileRx = Receiver<Result<Inventory, String>>;
+type CheckSnap = Vec<(bool, Option<(String, String)>)>;
+type CheckRx = Receiver<(Vec<PlanItem>, usize, CheckSnap)>;
+
 #[derive(Default)]
 pub struct State {
     src: Src,
     pub inv: Option<Inventory>,
     local: Option<Inventory>,
     local_target: Option<Target>,
-    scan: Option<(ScanKind, Receiver<ScanOut>)>,
+    scan: Option<(ScanKind, u64, Receiver<ScanOut>)>,
     pub pick: ArchivePick,
-    apps_rx: Option<Receiver<Result<Option<Inventory>, String>>>,
+    apps_rx: Option<(u64, AppsRx)>,
+    file_rx: Option<(u64, FileRx)>,
     target_key: String,
     pub items: Vec<PlanItem>,
-    check: Option<(Receiver<(Vec<PlanItem>, usize)>, Arc<Mutex<String>>)>,
+    check: Option<(u64, CheckRx, Arc<Mutex<String>>)>,
+    /// Monotonic generation bumped on source/target switches so stale background results are ignored.
+    epoch: u64,
     /// When availability was last checked against the repositories (Unix time).
     checked_at: Option<u64>,
     note: Option<String>,
@@ -65,7 +73,8 @@ pub struct State {
     /// How many libraries and system components are left out of `listed`.
     hidden: usize,
     listed_key: String,
-    filter: String,
+    list_filter: String,
+    plan_filter: String,
     error: Option<String>,
 }
 
@@ -99,7 +108,14 @@ impl State {
         if self.key() == "local" { self.local_target.clone() } else { plan::preset_target(self.key()) }
     }
 
+    fn bump(&mut self) -> u64 {
+        self.epoch = self.epoch.wrapping_add(1);
+        self.check = None;
+        self.epoch
+    }
+
     fn start_scan(&mut self, ctx: &Context, kind: ScanKind) {
+        let epoch = if kind == ScanKind::Source { self.bump() } else { self.epoch };
         let (tx, rx) = channel();
         let need_target = self.local_target.is_none();
         let c = ctx.clone();
@@ -109,7 +125,7 @@ impl State {
             let _ = tx.send(ScanOut { kind, inv, target });
             c.request_repaint();
         });
-        self.scan = Some((kind, rx));
+        self.scan = Some((kind, epoch, rx));
         self.error = None;
     }
 
@@ -129,6 +145,7 @@ impl State {
     }
 
     fn rebuild(&mut self, ctx: &Context) {
+        self.bump();
         // Installing is optional: nothing is planned (and this computer is not even scanned) until asked.
         if !self.plan_open {
             self.items.clear();
@@ -154,19 +171,28 @@ impl State {
 
     pub fn load_file(&mut self, ctx: &Context, path: PathBuf) {
         self.src = Src::File;
-        match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| serde_json::from_slice::<Inventory>(&b).map_err(|_| "That isn't a Carryall app list.".to_string())) {
-            Ok(inv) => {
-                self.inv = Some(inv);
-                self.change_source = false;
-                self.error = None;
-                self.rebuild(ctx);
-            }
-            Err(e) => self.error = Some(e),
-        }
+        self.apps_rx = None;
+        let epoch = self.bump();
+        let (tx, rx) = channel();
+        let c = ctx.clone();
+        std::thread::spawn(move || {
+            const MAX_APP_JSON: u64 = 64 << 20;
+            let res = std::fs::metadata(&path)
+                .map_err(|e| e.to_string())
+                .and_then(|m| if m.len() > MAX_APP_JSON { Err("That file is too large to be a Carryall app list.".into()) } else { std::fs::read(&path).map_err(|e| e.to_string()) })
+                .and_then(|b| serde_json::from_slice::<Inventory>(&b).map_err(|_| "That isn't a Carryall app list.".to_string()));
+            let _ = tx.send(res);
+            c.request_repaint();
+        });
+        self.file_rx = Some((epoch, rx));
+        self.error = None;
     }
 
     pub fn use_backup(&mut self, ctx: &Context, path: PathBuf) {
         self.src = Src::Backup;
+        self.file_rx = None;
+        self.apps_rx = None;
+        self.bump();
         self.inv = None;
         self.items.clear();
         self.pick.set(ctx, path);
@@ -174,11 +200,12 @@ impl State {
 
     /// Open a backup's app list. `plan` also opens the optional install section.
     pub fn use_backup_pw(&mut self, ctx: &Context, path: PathBuf, pw: String, plan: bool) {
+        let mut pw = zeroize::Zeroizing::new(pw);
         self.plan_open |= plan;
         self.scroll_to_plan |= plan;
         self.use_backup(ctx, path);
         if self.pick.encrypted && !pw.is_empty() {
-            self.pick.pw = pw;
+            self.pick.pw = std::mem::take(&mut *pw);
             self.pick.load(ctx);
         }
     }
@@ -186,23 +213,27 @@ impl State {
     fn load_from_backup(&mut self, ctx: &Context) {
         let Some(path) = self.pick.path.clone() else { return };
         let pw = self.pick.password();
+        self.pick.clear_pw();
+        let epoch = self.bump();
         let (tx, rx) = channel();
         let c = ctx.clone();
         std::thread::spawn(move || {
-            let r = core::read_apps(&path, pw.as_deref()).map_err(|e| format!("{e:#}"));
+            let pw = pw.map(zeroize::Zeroizing::new);
+            let r = core::read_apps(&path, pw.as_deref().map(String::as_str)).map_err(|e| format!("{e:#}"));
             let _ = tx.send(r);
             c.request_repaint();
         });
-        self.apps_rx = Some(rx);
+        self.apps_rx = Some((epoch, rx));
     }
 
     /// Returns true when something changed on screen.
     pub fn poll(&mut self, ctx: &Context) -> bool {
         let mut changed = false;
         let mut scan_done = None;
-        if let Some((_, rx)) = &self.scan {
+        if let Some((_, ep, rx)) = &self.scan {
+            let ep = *ep;
             match rx.try_recv() {
-                Ok(out) => scan_done = Some(out),
+                Ok(out) => scan_done = Some((ep, out)),
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
                 Err(_) => {
                     self.scan = None;
@@ -211,17 +242,19 @@ impl State {
                 }
             }
         }
-        if let Some(out) = scan_done {
+        if let Some((ep, out)) = scan_done {
             self.scan = None;
             if out.target.is_some() {
                 self.local_target = out.target;
             }
-            if out.kind == ScanKind::Source {
-                self.inv = Some(out.inv.clone());
+            self.local = Some(out.inv.clone());
+            if out.kind == ScanKind::Source && ep == self.epoch {
+                self.inv = Some(out.inv);
                 self.change_source = false;
+                self.rebuild(ctx);
+            } else if out.kind == ScanKind::Local && self.plan_open && self.items.is_empty() {
+                self.rebuild(ctx);
             }
-            self.local = Some(out.inv);
-            self.rebuild(ctx);
             changed = true;
         }
         if self.pick.poll() {
@@ -230,46 +263,89 @@ impl State {
                 self.load_from_backup(ctx);
             }
         }
-        if let Some(rx) = &self.apps_rx {
+        if let Some((ep, rx)) = &self.file_rx {
+            let ep = *ep;
+            match rx.try_recv() {
+                Ok(r) => {
+                    self.file_rx = None;
+                    if ep == self.epoch {
+                        match r {
+                            Ok(inv) => {
+                                self.inv = Some(inv);
+                                self.change_source = false;
+                                self.error = None;
+                                self.rebuild(ctx);
+                            }
+                            Err(e) => self.error = Some(e),
+                        }
+                        changed = true;
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(_) => self.file_rx = None,
+            }
+        }
+        if let Some((ep, rx)) = &self.apps_rx {
+            let ep = *ep;
             match rx.try_recv() {
                 Ok(r) => {
                     self.apps_rx = None;
-                    match r {
-                        Ok(Some(inv)) => {
-                            self.inv = Some(inv);
-                            self.change_source = false;
-                            self.error = None;
-                            self.rebuild(ctx);
+                    if ep == self.epoch {
+                        match r {
+                            Ok(Some(inv)) => {
+                                self.inv = Some(inv);
+                                self.change_source = false;
+                                self.error = None;
+                                self.rebuild(ctx);
+                            }
+                            Ok(None) => self.error = Some("This backup was made without an app list.".into()),
+                            Err(e) => self.error = Some(e),
                         }
-                        Ok(None) => self.error = Some("This backup was made without an app list.".into()),
-                        Err(e) => self.error = Some(e),
+                        changed = true;
                     }
-                    changed = true;
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
                 Err(_) => self.apps_rx = None,
             }
         }
         let mut checked = None;
-        if let Some((rx, _)) = &self.check {
+        if let Some((ep, rx, _)) = &self.check {
+            let ep = *ep;
             match rx.try_recv() {
-                Ok(r) => checked = Some(r),
+                Ok(r) => checked = Some((ep, r)),
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
                 Err(_) => self.check = None,
             }
         }
-        if let Some((items, n)) = checked {
+        if let Some((ep, (mut items, n, snap))) = checked {
             self.check = None;
-            self.note = Some(if n == 0 {
-                "None of this system's package managers are installed on this computer, so availability can't be checked from here. The script skips packages it can't find.".to_string()
-            } else {
-                format!("Checked {n} package names against the repositories on this computer.")
-            });
-            self.items = items;
-            if n > 0 {
-                self.checked_at = Some(core::now_unix());
+            if ep == self.epoch {
+                self.note = Some(if n == 0 {
+                    "None of this system's package managers are installed on this computer, so availability can't be checked from here. The script skips packages it can't find.".to_string()
+                } else {
+                    format!("Checked {n} package names against the repositories on this computer.")
+                });
+                // Preserve any checkbox or dropdown edits the user made while the check was running.
+                if self.items.len() == items.len() && self.items.len() == snap.len() {
+                    for ((cur, new), (orig_inc, orig_choice)) in self.items.iter().zip(items.iter_mut()).zip(snap) {
+                        let cur_choice = cur.chosen().map(|c| (c.manager.clone(), c.entry_name.clone()));
+                        if cur_choice != orig_choice
+                            && let Some((ref mgr, ref ename)) = cur_choice
+                            && let Some(idx) = new.choices.iter().position(|c| c.manager == *mgr && c.entry_name == *ename && c.available != Some(false))
+                        {
+                            new.selected = Some(idx);
+                        }
+                        if cur.include != orig_inc {
+                            new.include = cur.include && new.selected.is_some();
+                        }
+                    }
+                }
+                self.items = items;
+                if n > 0 {
+                    self.checked_at = Some(core::now_unix());
+                }
+                changed = true;
             }
-            changed = true;
         }
         changed
     }
@@ -422,11 +498,12 @@ impl App {
                         ui.set_max_width((ui.available_width() - 140.0).max(120.0));
                         ui.horizontal_wrapped(|ui| {
                             if let Some(inv) = &self.apps.inv {
-                                widgets::badge_i(ui, if inv.os == "windows" { Icon::Windows } else { Icon::Linux }, &format!("{}{}", if inv.distro.is_empty() { util::os_name(&inv.os).to_string() } else { inv.distro.clone() }, if inv.wsl { " (WSL)" } else { "" }), Tone::Accent);
+                                widgets::badge_i(ui, if inv.os == "windows" { Icon::Windows } else { Icon::Linux }, &format!("{}{}", if inv.distro.is_empty() { util::os_name(&inv.os).to_string() } else { inv.distro.clone() }, if inv.wsl { " (WSL)" } else { "" }), Tone::Neutral);
+                                // the computer's name and the count are meta, not status: quiet text, not pills
                                 if !inv.hostname.is_empty() {
-                                    widgets::badge(ui, &inv.hostname, Tone::Neutral);
+                                    ui.label(RichText::new(&inv.hostname).font(theme::mono(12.0)).color(p.muted));
                                 }
-                                widgets::badge(ui, &format!("{} {} found", core::fmt_int(inv.apps.len() as u64), if inv.apps.len() == 1 { "package" } else { "packages" }), Tone::Neutral);
+                                ui.label(RichText::new(format!("{} {} found", core::fmt_int(inv.apps.len() as u64), if inv.apps.len() == 1 { "package" } else { "packages" })).size(12.5).color(p.muted));
                             }
                         });
                     });
@@ -445,7 +522,7 @@ impl App {
             match self.apps.src {
                 Src::ThisPc => {
                     ui.horizontal(|ui| {
-                        if matches!(self.apps.scan, Some((ScanKind::Source, _))) {
+                        if matches!(self.apps.scan, Some((ScanKind::Source, _, _))) {
                             widgets::spinner(ui);
                             ui.label(RichText::new("Listing installed apps…").color(p.muted));
                         } else {
@@ -476,11 +553,11 @@ impl App {
                 widgets::divider(ui);
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
-                    widgets::badge_i(ui, if inv.os == "windows" { Icon::Windows } else { Icon::Linux }, &format!("{}{}", if inv.distro.is_empty() { util::os_name(&inv.os).to_string() } else { inv.distro.clone() }, if inv.wsl { " (WSL)" } else { "" }), Tone::Accent);
+                    widgets::badge_i(ui, if inv.os == "windows" { Icon::Windows } else { Icon::Linux }, &format!("{}{}", if inv.distro.is_empty() { util::os_name(&inv.os).to_string() } else { inv.distro.clone() }, if inv.wsl { " (WSL)" } else { "" }), Tone::Neutral);
                     if !inv.hostname.is_empty() {
-                        widgets::badge(ui, &inv.hostname, Tone::Neutral);
+                        ui.label(RichText::new(&inv.hostname).font(theme::mono(12.0)).color(p.muted));
                     }
-                    widgets::badge(ui, &format!("{} {} found", core::fmt_int(inv.apps.len() as u64), if inv.apps.len() == 1 { "package" } else { "packages" }), Tone::Neutral);
+                    ui.label(RichText::new(format!("{} {} found", core::fmt_int(inv.apps.len() as u64), if inv.apps.len() == 1 { "package" } else { "packages" })).size(12.5).color(p.muted));
                 });
             }
         });
@@ -508,7 +585,6 @@ impl App {
 
         // ---- the list: always available, nothing to install
         self.apps.refresh_listed();
-        let filter_l = self.apps.filter.to_lowercase();
         let host = if inv.hostname.is_empty() { "the old computer".to_string() } else { inv.hostname.clone() };
         widgets::card(ui, |ui| {
             widgets::card_title(ui, Icon::Grid, &format!("Apps on {host}"), Some("A record of what was installed there, for your reference. You don't have to install anything."));
@@ -525,8 +601,9 @@ impl App {
             });
             ui.add_space(4.0);
             let w = ui.available_width();
-            widgets::text_input_w(ui, &mut self.apps.filter, "Filter apps", false, w);
+            widgets::text_input_w(ui, &mut self.apps.list_filter, "Filter apps", false, w);
             widgets::switch_row(ui, "Include libraries and system components", "Drivers, runtimes and other things you didn't install yourself.", &mut self.apps.show_all);
+            let filter_l = self.apps.list_filter.to_lowercase();
             let rows: Vec<(bool, usize)> = {
                 let mut v = Vec::with_capacity(self.apps.listed.len() + 12);
                 let mut current = "";
@@ -555,8 +632,9 @@ impl App {
                         ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), row_h), Layout::left_to_right(Align::Center), |ui| {
                             if is_head {
                                 let (r, _) = ui.allocate_exact_size(egui::vec2(15.0, 15.0), egui::Sense::hover());
-                                icons::paint(ui.painter(), r, icons::for_apps(&l.category), p.accent, p.card);
-                                ui.label(RichText::new(&l.category).font(theme::font_sb(12.5)).color(p.accent));
+                                // A group heading is a label, not a highlight: it keeps the text colours.
+                                icons::paint(ui.painter(), r, icons::for_apps(&l.category), p.muted, p.card);
+                                ui.label(RichText::new(&l.category).font(theme::font_sb(12.5)).color(p.muted));
                             } else {
                                 ui.add_space(8.0);
                                 ui.label(RichText::new(util::truncate_end(&l.name, 60)).color(p.text));
@@ -565,10 +643,11 @@ impl App {
                                 }
                                 if l.licence.is_some() || l.settings.is_some() {
                                     let tip = [l.licence.as_ref().map(|n| format!("Licence or sign-in: {n}")), l.settings.as_ref().map(|s| format!("Settings are kept in {s}. Add that folder to a backup to keep them."))].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
-                                    widgets::badge(ui, if l.licence.is_some() { "Sign-in or licence" } else { "Settings" }, if l.licence.is_some() { Tone::Warn } else { Tone::Neutral }).on_hover_text(tip);
+                                    // A note on most rows, not a warning: amber here would drown the rows that really need it.
+                                    widgets::badge(ui, if l.licence.is_some() { "Sign-in or licence" } else { "Settings" }, Tone::Neutral).on_hover_text(tip);
                                 }
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    ui.label(RichText::new(&l.source).size(12.0).color(p.faint));
+                                    ui.label(RichText::new(&l.source).font(theme::mono(11.5)).color(p.faint));
                                 });
                             }
                         });
@@ -650,8 +729,8 @@ impl App {
                 widgets::badge(ui, &format!("{unk} not recognised"), Tone::Neutral);
             });
             ui.horizontal(|ui| {
-                let w = ui.available_width() - 240.0;
-                widgets::text_input_w(ui, &mut self.apps.filter, "Filter apps", false, w);
+                let w = (ui.available_width() - 240.0).max(120.0);
+                widgets::text_input_w(ui, &mut self.apps.plan_filter, "Filter plan", false, w);
                 if widgets::button(ui, "Select all", Btn::Ghost, true).clicked() {
                     act = Some(Act::Select(true));
                 }
@@ -660,13 +739,12 @@ impl App {
                 }
             });
         });
-        let filter = self.apps.filter.to_lowercase();
+        let filter = self.apps.plan_filter.to_lowercase();
         let sections: [(Icon, &str, &str, &[PKind]); 3] = [
             (Icon::Check, "Ready to install", "The same app is available for the target system.", &[PKind::Same]),
             (Icon::Copies, "Replaced by an alternative", "Not available for the target system. Pick what to use instead.", &[PKind::Alternative]),
             (Icon::X, "No equivalent yet", "These are left out of the script.", &[PKind::Unavailable]),
         ];
-        let mut n = 0usize;
         for (icon, title, sub, kinds) in sections {
             let count = self.apps.items.iter().filter(|i| kinds.contains(&i.kind) && matches_filter(i, &filter)).count();
             if count == 0 {
@@ -675,20 +753,20 @@ impl App {
             widgets::card(ui, |ui| {
                 widgets::card_title(ui, icon, &format!("{title} ({count})"), Some(sub));
                 let mut first = true;
-                for it in self.apps.items.iter_mut().filter(|i| kinds.contains(&i.kind) && matches_filter(i, &filter)) {
+                for (idx, it) in self.apps.items.iter_mut().enumerate().filter(|(_, i)| kinds.contains(&i.kind) && matches_filter(i, &filter)) {
                     if !first {
                         widgets::divider(ui);
                     }
                     first = false;
-                    n += 1;
-                    plan_row(ui, p, it, n);
+                    plan_row(ui, p, it, idx);
                 }
             });
         }
-        if unk > 0 && filter.is_empty() {
+        let unk_matching = self.apps.items.iter().filter(|i| i.kind == PKind::Unknown && matches_filter(i, &filter)).count();
+        if unk_matching > 0 {
             widgets::card(ui, |ui| {
                 ui.horizontal(|ui| {
-                    widgets::heading(ui, Icon::Info, &format!("Not recognised ({unk})"));
+                    widgets::heading(ui, Icon::Info, &format!("Not recognised ({unk_matching})"));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if widgets::button(ui, if self.apps.show_unknown { "Hide" } else { "Show" }, Btn::Ghost, true).clicked() {
                             self.apps.show_unknown = !self.apps.show_unknown;
@@ -696,13 +774,13 @@ impl App {
                     });
                 });
                 ui.label(RichText::new("These aren't in Carryall's catalog. Where a package with the same name might exist it is offered below, unticked: it could be a different program, so use Check availability and read the script. The rest you install by hand.").size(12.5).color(p.muted));
-                if self.apps.show_unknown {
+                if self.apps.show_unknown || !filter.is_empty() {
                     ui.add_space(4.0);
                     let mut shown = 0usize;
                     let mut more = 0usize;
                     let mut plain: Vec<String> = Vec::new();
                     egui::ScrollArea::vertical().id_salt("unknown_guesses").max_height(340.0).auto_shrink([false, true]).show(ui, |ui| {
-                        for it in self.apps.items.iter_mut().filter(|i| i.kind == PKind::Unknown) {
+                        for (idx, it) in self.apps.items.iter_mut().enumerate().filter(|(_, i)| i.kind == PKind::Unknown && matches_filter(i, &filter)) {
                             if it.choices.is_empty() {
                                 plain.push(it.name.clone());
                             } else if shown < 80 {
@@ -710,7 +788,7 @@ impl App {
                                     widgets::divider(ui);
                                 }
                                 shown += 1;
-                                plan_row(ui, p, it, 10_000 + shown);
+                                plan_row(ui, p, it, idx);
                             } else {
                                 more += 1;
                                 plain.push(it.name.clone());
@@ -748,7 +826,7 @@ impl App {
                 let checking = self.apps.check.is_some();
                 if checking {
                     widgets::spinner(ui);
-                    let st = self.apps.check.as_ref().and_then(|(_, s)| s.lock().ok().map(|g| g.clone())).unwrap_or_default();
+                    let st = self.apps.check.as_ref().and_then(|(_, _, s)| s.lock().ok().map(|g| g.clone())).unwrap_or_default();
                     ui.label(RichText::new(st).color(p.muted));
                 } else if widgets::button_i(ui, "Check availability", Btn::Secondary, true, Some(Icon::ShieldCheck)).clicked() {
                     act = Some(Act::Check);
@@ -890,8 +968,10 @@ impl App {
                 }
             }
             Some(Act::Check) => {
+                let epoch = self.apps.epoch;
                 let (tx, rx) = channel();
                 let status = Arc::new(Mutex::new("Starting…".to_string()));
+                let snap: CheckSnap = self.apps.items.iter().map(|it| (it.include, it.chosen().map(|c| (c.manager.clone(), c.entry_name.clone())))).collect();
                 let (s2, c, mut items) = (status.clone(), ctx.clone(), self.apps.items.clone());
                 std::thread::spawn(move || {
                     let n = plan::check_plan(&mut items, &mut |m, i, t| {
@@ -900,10 +980,10 @@ impl App {
                         }
                         c.request_repaint();
                     });
-                    let _ = tx.send((items, n));
+                    let _ = tx.send((items, n, snap));
                     c.request_repaint();
                 });
-                self.apps.check = Some((rx, status));
+                self.apps.check = Some((epoch, rx, status));
             }
             _ => {}
         }

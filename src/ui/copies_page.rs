@@ -10,8 +10,9 @@ use crate::remote::Account;
 use crate::settings::Settings;
 use eframe::egui::{Align, Context, Layout, RichText, Ui};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::Instant;
+use zeroize::{Zeroize, Zeroizing};
 
 /// What was found on this computer a moment ago. Looked up on another thread: a network drive may take its time.
 #[derive(Clone, Default)]
@@ -37,7 +38,14 @@ pub struct State {
     fixed: bool,
     accounts: Option<Result<Vec<Account>, String>>,
     accounts_rx: Option<Receiver<Result<Vec<Account>, String>>>,
+    add_rx: Option<Receiver<CopyPlace>>,
     pw: String,
+}
+
+impl Drop for State {
+    fn drop(&mut self) {
+        self.pw.zeroize();
+    }
 }
 
 fn newest(s: &Settings) -> Option<(PathBuf, u64)> {
@@ -105,23 +113,38 @@ impl State {
     }
 
     pub fn poll(&mut self, ctx: &Context, s: &Settings) -> bool {
-        if let Some(Ok(a)) = self.accounts_rx.as_ref().map(|rx| rx.try_recv()) {
-            (self.accounts, self.accounts_rx) = (Some(a), None);
-            return true;
-        }
-        if let Some(Ok(f)) = self.rx.as_ref().map(|rx| rx.try_recv()) {
-            // the list of copies may have changed while the thread was looking
-            if f.copies.len() == s.copies.len() {
-                self.found = Some(f);
-            } else {
-                self.at = None;
+        match self.accounts_rx.as_ref().map(|rx| rx.try_recv()) {
+            Some(Ok(a)) => {
+                (self.accounts, self.accounts_rx) = (Some(a), None);
+                return true;
             }
-            self.rx = None;
-            return true;
+            Some(Err(TryRecvError::Disconnected)) => {
+                (self.accounts, self.accounts_rx) = (Some(Err("Could not check rclone accounts.".into())), None);
+                return true;
+            }
+            _ => {}
+        }
+        match self.rx.as_ref().map(|rx| rx.try_recv()) {
+            Some(Ok(f)) => {
+                // the list of copies may have changed while the thread was looking
+                if f.copies.len() == s.copies.len() {
+                    self.found = Some(f);
+                    self.at = Some(Instant::now());
+                } else {
+                    self.at = None;
+                }
+                self.rx = None;
+                return true;
+            }
+            Some(Err(TryRecvError::Disconnected)) => {
+                self.rx = None;
+                self.at = Some(Instant::now());
+                return true;
+            }
+            _ => {}
         }
         if !self.fixed && self.rx.is_none() {
             if self.at.is_none_or(|t| t.elapsed().as_secs() >= 5) {
-                self.at = Some(Instant::now());
                 let (tx, rx) = channel();
                 self.rx = Some(rx);
                 let (s, c) = (s.clone(), ctx.clone());
@@ -222,6 +245,16 @@ impl App {
         widgets::page_header(ui, "Safe copies", "One backup is good. A second one somewhere else is what saves you when things go really wrong.");
         if self.copies.accounts.is_none() && self.copies.accounts_rx.is_none() && self.demo.is_none() && self.selftest.is_none() {
             self.copies.look_accounts(ctx);
+        }
+        if let Some(rx) = &self.copies.add_rx {
+            match rx.try_recv() {
+                Ok(c) => {
+                    self.copies.add_rx = None;
+                    self.add_copy(ctx, c);
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(_) => self.copies.add_rx = None,
+            }
         }
         let Some(found) = self.copies.found.clone() else {
             ui.horizontal(|ui| {
@@ -337,11 +370,18 @@ impl App {
             }
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
-                if widgets::button_i(ui, "Choose another folder…", Btn::Ghost, true, Some(Icon::Folder)).clicked()
+                if widgets::button_i(ui, "Choose another folder…", Btn::Ghost, self.copies.add_rx.is_none(), Some(Icon::Folder)).clicked()
                     && let Some(f) = rfd::FileDialog::new().pick_folder()
                 {
-                    let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| f.display().to_string());
-                    add = Some(CopyPlace { name, far: drives::far(&f), spot: drives::at(&f), to: f.to_string_lossy().into_owned(), ..Default::default() });
+                    let (tx, rx) = channel();
+                    let c = ctx.clone();
+                    std::thread::spawn(move || {
+                        let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| f.display().to_string());
+                        let place = CopyPlace { name, far: drives::far(&f), spot: drives::at(&f), to: f.to_string_lossy().into_owned(), ..Default::default() };
+                        let _ = tx.send(place);
+                        c.request_repaint();
+                    });
+                    self.copies.add_rx = Some(rx);
                 }
                 refresh = widgets::button(ui, "Look again", Btn::Ghost, true).clicked();
             });
@@ -439,12 +479,12 @@ impl App {
             });
         }
         if copy_now && let Some((archive, _)) = found.newest {
-            let pw = std::mem::take(&mut self.copies.pw);
+            let pw = Zeroizing::new(std::mem::take(&mut self.copies.pw));
             let to: Vec<CopyPlace> = self.settings.copies.iter().zip(&found.copies).filter(|(_, f)| f.0 && !f.1).map(|(c, _)| c.clone()).collect();
             self.spawn(ctx, Kind::Copy, "Copying your newest backup", None, move |job| {
-                let pw = Some(pw).filter(|p| !p.is_empty());
+                let pw_str = (!pw.is_empty()).then_some(pw.as_str());
                 let mut r = core::Report { title: "Copied".into(), path: Some(archive.clone()), ..Default::default() };
-                send(&archive, pw.as_deref(), &to, &mut r, job)?;
+                send(&archive, pw_str, &to, &mut r, job)?;
                 if r.copied.is_empty() {
                     anyhow::bail!("{}", r.message.trim());
                 }

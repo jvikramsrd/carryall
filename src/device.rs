@@ -252,7 +252,7 @@ pub fn has_multilib(pacman_conf: &str) -> bool {
 
 /// Lines of /proc/mounts are "device mountpoint fstype options dump pass".
 pub fn has_ntfs_mount(mounts: &str) -> bool {
-    mounts.lines().any(|l| matches!(l.split_whitespace().nth(2), Some("ntfs" | "ntfs3" | "fuseblk")))
+    mounts.lines().any(|l| matches!(l.split_whitespace().nth(2), Some("ntfs" | "ntfs3")))
 }
 
 // ---------------------------------------------------------------------------
@@ -523,7 +523,7 @@ fn nvidia_steps(p: &Profile) -> Vec<Step> {
         }
         "debian" => s.push(
             Step::new(title, "After contrib and non-free are on. The kernel headers are needed to build the driver. Old cards need another package: the guide lists them. Restart afterwards.")
-                .run("sudo apt install linux-headers-generic nvidia-kernel-dkms nvidia-driver")
+                .run("sudo apt install linux-headers-$(uname -r) nvidia-kernel-dkms nvidia-driver")
                 .modifies()
                 .see("https://wiki.debian.org/NvidiaGraphicsDrivers"),
         ),
@@ -697,6 +697,7 @@ mod tests {
         assert!(!is_nvidia_display("0x10de\n", "0x040300\n"), "NVIDIA audio on the same card is not a graphics card");
         assert!(!is_nvidia_display("0x8086\n", "0x030000\n"));
         assert!(has_ntfs_mount("/dev/sda3 /mnt/windows ntfs3 rw,relatime 0 0\n"));
+        assert!(!has_ntfs_mount("/dev/sdb1 /mnt/usb fuseblk rw,relatime 0 0\n"), "generic fuseblk (e.g. exFAT) must not trigger dual-boot advice");
         assert!(!has_ntfs_mount("/dev/sda1 /boot/efi vfat rw 0 0\nC:/ /mnt/c 9p rw 0 0\n"));
     }
 
@@ -771,6 +772,7 @@ mod tests {
         has(linux("nixos", Family::Other), "sudo nixos-rebuild switch --upgrade");
         has(Profile { nvidia: true, ubuntu_based: true, ..linux("linuxmint", Family::Apt) }, "sudo ubuntu-drivers install");
         has(Profile { nvidia: true, ubuntu_based: true, ..linux("pop", Family::Apt) }, "sudo apt install system76-driver-nvidia");
+        has(Profile { nvidia: true, ..linux("debian", Family::Apt) }, "sudo apt install linux-headers-$(uname -r) nvidia-kernel-dkms nvidia-driver");
         // Fedora's extra repositories are not for its relatives, nor EPEL for Fedora
         assert!(!commands_for(linux("almalinux", Family::Dnf)).iter().any(|c| c.contains("rpmfusion") || c.contains("ffmpeg")));
         assert!(!commands_for(linux("fedora", Family::Dnf)).iter().any(|c| c.contains("epel")));
